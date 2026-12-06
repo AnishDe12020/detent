@@ -1,0 +1,8 @@
+[package]
+name = "lob-rs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+criterion = "0.8.2"
+proptest = "1.12.0"

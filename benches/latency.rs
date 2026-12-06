@@ -1,5 +1,5 @@
 use criterion::{Criterion, criterion_group, criterion_main};
-use lob_rs::{book::OrderBook, types::Side};
+use detent::{book::OrderBook, types::Side};
 use std::hint::black_box;
 
 fn bench_add_and_cancel(c: &mut Criterion) {

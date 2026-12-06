@@ -308,6 +308,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
+name = "detent"
+version = "0.1.0"
+dependencies = [
+ "criterion",
+ "hdrhistogram",
+ "proptest",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -472,15 +481,6 @@ name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
-
-[[package]]
-name = "lob-rs"
-version = "0.1.0"
-dependencies = [
- "criterion",
- "hdrhistogram",
- "proptest",
-]
 
 [[package]]
 name = "memchr"

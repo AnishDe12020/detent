@@ -1,5 +1,5 @@
+use detent::{book::OrderBook, types::Side};
 use hdrhistogram::Histogram;
-use lob_rs::{book::OrderBook, types::Side};
 use std::time::Instant;
 
 fn main() {

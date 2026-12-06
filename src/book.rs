@@ -249,3 +249,92 @@ impl OrderBook {
             .map(|(&price, level)| (price, level.total_qty))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Side;
+
+    #[test]
+    fn test_resting_orders_update_bbo() {
+        let mut book = OrderBook::new(16);
+        let mut trades = Vec::new();
+
+        book.add_limit_order(1, Side::Bid, 100, 10, &mut trades);
+        book.add_limit_order(2, Side::Bid, 101, 5, &mut trades);
+        book.add_limit_order(3, Side::Ask, 105, 8, &mut trades);
+        book.add_limit_order(4, Side::Ask, 104, 12, &mut trades);
+
+        assert!(trades.is_empty());
+        assert_eq!(book.best_bid(), Some((101, 5)));
+        assert_eq!(book.best_ask(), Some((104, 12)));
+    }
+
+    #[test]
+    fn test_fifo_matching_and_partial_fill() {
+        let mut book = OrderBook::new(16);
+        let mut trades = Vec::new();
+
+        // FIFO so order 1 should fill before order 2
+        book.add_limit_order(1, Side::Ask, 100, 10, &mut trades);
+        book.add_limit_order(2, Side::Ask, 100, 15, &mut trades);
+
+        // fills #1 fully and #2 partially
+        book.add_limit_order(3, Side::Bid, 101, 18, &mut trades);
+
+        assert_eq!(
+            trades,
+            vec![
+                Trade {
+                    maker_id: 1,
+                    taker_id: 3,
+                    price: 100,
+                    qty: 10
+                },
+                Trade {
+                    maker_id: 2,
+                    taker_id: 3,
+                    price: 100,
+                    qty: 8
+                },
+            ]
+        );
+        assert_eq!(book.best_ask(), Some((100, 7)));
+        assert_eq!(book.best_bid(), None);
+    }
+
+    #[test]
+    fn test_mid_queue_cancel_and_cleanup() {
+        let mut book = OrderBook::new(16);
+        let mut trades = Vec::new();
+
+        book.add_limit_order(1, Side::Bid, 100, 10, &mut trades);
+        book.add_limit_order(2, Side::Bid, 100, 20, &mut trades);
+        book.add_limit_order(3, Side::Bid, 100, 30, &mut trades);
+
+        assert!(book.cancel_order(2));
+        assert!(!book.cancel_order(2));
+        assert_eq!(book.best_bid(), Some((100, 40)));
+
+        // should fill #1 fully and #3 partially as #2 is deleted
+        book.add_limit_order(4, Side::Ask, 100, 25, &mut trades);
+        assert_eq!(
+            trades,
+            vec![
+                Trade {
+                    maker_id: 1,
+                    taker_id: 4,
+                    price: 100,
+                    qty: 10
+                },
+                Trade {
+                    maker_id: 3,
+                    taker_id: 4,
+                    price: 100,
+                    qty: 15
+                },
+            ]
+        );
+        assert_eq!(book.best_bid(), Some((100, 15)));
+    }
+}

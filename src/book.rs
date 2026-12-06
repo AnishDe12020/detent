@@ -251,9 +251,47 @@ impl OrderBook {
 }
 
 #[cfg(test)]
+impl OrderBook {
+    fn assert_invariants(&self) {
+        if let (Some((bid, _)), Some((ask, _))) = (self.best_bid(), self.best_ask()) {
+            assert!(bid < ask, "Crossed book: bid {bid} >= ask {ask}");
+        }
+
+        // verify total_qty and ll integrity
+        let mut resting_count = 0usize;
+        for book_side in [&self.bids, &self.asks] {
+            for (&price, level) in book_side {
+                assert!(!level.is_empty(), "Empty PriceLevel left at {price}");
+                let mut sum_qty = 0;
+                let mut curr = level.head;
+                let mut prev = NULL_IDX;
+
+                while curr != NULL_IDX {
+                    let order = self.slab.get(curr);
+                    assert_eq!(order.price, price);
+                    assert_eq!(order.prev, prev);
+                    assert!(order.qty > 0);
+                    sum_qty += order.qty;
+                    resting_count += 1;
+                    prev = curr;
+                    curr = order.next;
+                }
+                assert_eq!(prev, level.tail);
+                assert_eq!(sum_qty, level.total_qty);
+            }
+        }
+
+        assert_eq!(self.index.len(), resting_count);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::Side;
+    use proptest::prelude::*;
+
+    // unit tests
 
     #[test]
     fn test_resting_orders_update_bbo() {
@@ -336,5 +374,55 @@ mod tests {
             ]
         );
         assert_eq!(book.best_bid(), Some((100, 15)));
+    }
+
+    // invariant fuzzing
+
+    #[derive(Debug, Clone)]
+    enum Action {
+        Add {
+            is_bid: bool,
+            price: Price,
+            qty: Qty,
+        },
+        Cancel {
+            order_id_offset: usize,
+        },
+    }
+
+    fn action_strategy() -> impl Strategy<Value = Action> {
+        prop_oneof![
+            3 => (any::<bool>(), 95u64..=105u64, 1u64..=50u64)
+                .prop_map(|(is_bid, price, qty)| Action::Add { is_bid, price, qty }),
+            1 => (0usize..200usize)
+                .prop_map(|order_id_offset| Action::Cancel { order_id_offset }),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn fuzz_order_book_invariants(actions in prop::collection::vec(action_strategy(), 1..300)) {
+            let mut book = OrderBook::new(512);
+            let mut trades = Vec::new();
+            let mut next_id: OrderId = 1;
+
+            for action in actions {
+                trades.clear();
+                match action {
+                    Action::Add { is_bid, price, qty } => {
+                        let side = if is_bid { Side::Bid } else { Side::Ask };
+                        book.add_limit_order(next_id, side, price, qty, &mut trades);
+                        next_id += 1;
+                    }
+                    Action::Cancel { order_id_offset } => {
+                        if next_id > 1 {
+                            let target = (order_id_offset as u64 % (next_id - 1)) + 1;
+                            book.cancel_order(target);
+                        }
+                    }
+                }
+                book.assert_invariants();
+            }
+        }
     }
 }

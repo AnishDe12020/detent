@@ -32,11 +32,6 @@ impl OrderIndex {
             .and_then(|n| n.max(2).checked_next_power_of_two())
             .expect("index capacity overflow");
 
-        let capacity = std::env::var("DETENT_INDEX_BUCKETS")
-            .ok()
-            .map(|s| s.parse::<usize>().unwrap())
-            .unwrap_or(capacity);
-
         assert!(capacity.is_power_of_two());
         assert!(capacity > max_orders);
 

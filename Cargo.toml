@@ -11,3 +11,7 @@ hdrhistogram = "7.6.0"
 [[bench]]
 name = "latency"
 harness = false
+
+[[bench]]
+name = "workloads"
+harness = false

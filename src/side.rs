@@ -145,4 +145,27 @@ impl BookSide {
             .enumerate()
             .map(move |(idx, level)| (self.idx_to_price(idx), level))
     }
+
+    pub fn assert_bitmap_invariants(&self) {
+        let mut expected_best = None;
+
+        for (idx, level) in self.levels.iter().enumerate() {
+            let occupied = !level.is_empty();
+
+            let bit_set = self.bitmap[idx >> 6] & (1u64 << (idx & 63)) != 0;
+
+            assert_eq!(occupied, bit_set, "bitmap mismatch at {idx}");
+
+            if occupied && (expected_best.is_none() || self.side == Side::Bid) {
+                expected_best = Some(idx);
+            }
+        }
+
+        assert_eq!(self.best_idx, expected_best);
+
+        let remainder = self.levels.len() & 63;
+        if remainder != 0 {
+            assert_eq!(self.bitmap.last().unwrap() >> remainder, 0);
+        }
+    }
 }

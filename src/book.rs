@@ -247,6 +247,8 @@ impl OrderBook {
         // verify total_qty and ll integrity
         let mut resting_count = 0usize;
         for book_side in [&self.bids, &self.asks] {
+            book_side.assert_bitmap_invariants();
+
             for (price, level) in book_side.iter_levels() {
                 if level.is_empty() {
                     assert_eq!(level.tail, NULL_IDX);
@@ -262,6 +264,8 @@ impl OrderBook {
                     assert_eq!(order.price, price);
                     assert_eq!(order.prev, prev);
                     assert!(order.qty > 0);
+                    assert_eq!(self.index.get(&order.id), Some(&curr));
+
                     sum_qty += order.qty;
                     resting_count += 1;
                     prev = curr;
@@ -382,18 +386,33 @@ mod tests {
     }
 
     fn action_strategy() -> impl Strategy<Value = Action> {
+        let prices = prop_oneof![
+            3 => 95u64..=105u64,
+            2 => 64u64..=320u64,
+            1 => prop::sample::select(vec![
+                64u64, 127, 128, 191, 192,
+                255, 256, 319, 320,
+            ]),
+        ];
+
         prop_oneof![
-            3 => (any::<bool>(), 95u64..=105u64, 1u64..=50u64)
-                .prop_map(|(is_bid, price, qty)| Action::Add { is_bid, price, qty }),
+            3 => (any::<bool>(), prices, 1u64..=50u64)
+                .prop_map(|(is_bid, price, qty)| Action::Add {
+                    is_bid,
+                    price,
+                    qty,
+                }),
             1 => (0usize..200usize)
-                .prop_map(|order_id_offset| Action::Cancel { order_id_offset }),
+                .prop_map(|order_id_offset| Action::Cancel {
+                    order_id_offset,
+                }),
         ]
     }
 
     proptest! {
         #[test]
         fn fuzz_order_book_invariants(actions in prop::collection::vec(action_strategy(), 1..300)) {
-            let mut book = OrderBook::new(512, 64, 128);
+            let mut book = OrderBook::new(512, 64, 257);
             let mut trades = Vec::new();
             let mut next_id: OrderId = 1;
 
@@ -414,6 +433,77 @@ mod tests {
                 }
                 book.assert_invariants();
             }
+        }
+    }
+
+    #[test]
+    fn test_bitmap_sparse_cancellation() {
+        for side in [Side::Ask, Side::Bid] {
+            let mut book = OrderBook::new(16, 1000, 193);
+            let mut trades = Vec::new();
+
+            // deliberately skip 1128-1191
+            let prices = match side {
+                Side::Ask => [1000, 1063, 1064, 1192],
+                Side::Bid => [1192, 1064, 1063, 1000],
+            };
+
+            let best = |book: &OrderBook| match side {
+                Side::Ask => book.best_ask(),
+                Side::Bid => book.best_bid(),
+            };
+
+            for (i, &price) in prices.iter().enumerate().rev() {
+                book.add_limit_order(i as OrderId + 1, side, price, 10, &mut trades);
+                assert_eq!(best(&book), Some((price, 10)));
+                book.assert_invariants();
+            }
+
+            for (i, &price) in prices.iter().enumerate() {
+                assert_eq!(best(&book), Some((price, 10)));
+                assert!(book.cancel_order(i as OrderId + 1));
+                book.assert_invariants();
+            }
+
+            assert_eq!(best(&book), None);
+            assert!(trades.is_empty());
+
+            book.add_limit_order(99, side, 1064, 5, &mut trades);
+            assert_eq!(best(&book), Some((1064, 5)));
+            book.assert_invariants();
+        }
+    }
+
+    #[test]
+    fn test_bitmap_multi_level_sweep() {
+        for side in [Side::Ask, Side::Bid] {
+            let mut book = OrderBook::new(16, 1000, 193);
+            let mut trades = Vec::new();
+
+            let (prices, taker_side) = match side {
+                Side::Ask => ([1000, 1063, 1064, 1192], Side::Bid),
+                Side::Bid => ([1192, 1064, 1063, 1000], Side::Ask),
+            };
+
+            for (i, &price) in prices.iter().enumerate() {
+                book.add_limit_order(i as OrderId + 1, side, price, 10, &mut trades);
+            }
+
+            // one order to consume all
+            book.add_limit_order(99, taker_side, prices[3], 40, &mut trades);
+
+            assert_eq!(trades.len(), 4);
+
+            for (i, trade) in trades.iter().enumerate() {
+                assert_eq!(trade.maker_id, i as OrderId + 1);
+                assert_eq!(trade.taker_id, 99);
+                assert_eq!(trade.price, prices[i]);
+                assert_eq!(trade.qty, 10);
+            }
+
+            assert_eq!(book.best_bid(), None);
+            assert_eq!(book.best_ask(), None);
+            book.assert_invariants();
         }
     }
 }

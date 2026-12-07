@@ -1,6 +1,5 @@
-use std::collections::HashMap;
-
 use crate::{
+    index::OrderIndex,
     side::BookSide,
     slab::OrderSlab,
     types::{NULL_IDX, Order, OrderId, Price, Qty, Side, SlabIdx},
@@ -15,7 +14,7 @@ pub struct PriceLevel {
 pub struct OrderBook {
     bids: BookSide,
     asks: BookSide,
-    index: HashMap<OrderId, SlabIdx>,
+    index: OrderIndex,
     slab: OrderSlab,
 }
 
@@ -99,7 +98,7 @@ impl OrderBook {
         Self {
             bids: BookSide::new(Side::Bid, base_price, num_ticks),
             asks: BookSide::new(Side::Ask, base_price, num_ticks),
-            index: HashMap::new(),
+            index: OrderIndex::new(cap),
             slab: OrderSlab::with_capacity(cap),
         }
     }
@@ -219,7 +218,7 @@ impl OrderBook {
         taker_id: OrderId,
         qty: &mut Qty,
         slab: &mut OrderSlab,
-        index: &mut HashMap<OrderId, SlabIdx>,
+        index: &mut OrderIndex,
         trades: &mut Vec<Trade>,
     ) {
         while *qty > 0 && level.head != NULL_IDX {

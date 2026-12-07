@@ -1,6 +1,7 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use crate::{
+    side::BookSide,
     slab::OrderSlab,
     types::{NULL_IDX, Order, OrderId, Price, Qty, Side, SlabIdx},
 };
@@ -8,12 +9,12 @@ use crate::{
 pub struct PriceLevel {
     head: SlabIdx,
     tail: SlabIdx,
-    total_qty: Qty,
+    pub total_qty: Qty,
 }
 
 pub struct OrderBook {
-    bids: BTreeMap<Price, PriceLevel>,
-    asks: BTreeMap<Price, PriceLevel>,
+    bids: BookSide,
+    asks: BookSide,
     index: HashMap<OrderId, SlabIdx>,
     slab: OrderSlab,
 }
@@ -85,10 +86,10 @@ impl PriceLevel {
 }
 
 impl OrderBook {
-    pub fn new(cap: usize) -> Self {
+    pub fn new(cap: usize, base_price: Price, num_ticks: usize) -> Self {
         Self {
-            bids: BTreeMap::new(),
-            asks: BTreeMap::new(),
+            bids: BookSide::new(Side::Bid, base_price, num_ticks),
+            asks: BookSide::new(Side::Ask, base_price, num_ticks),
             index: HashMap::new(),
             slab: OrderSlab::with_capacity(cap),
         }
@@ -102,19 +103,21 @@ impl OrderBook {
         mut qty: Qty,
         trades: &mut Vec<Trade>,
     ) {
+        self.bids.price_to_idx(price);
+
         match side {
             Side::Bid => {
                 while qty > 0 {
-                    let Some(mut entry) = self.asks.first_entry() else {
+                    let Some((ask_price, level)) = self.asks.best_level_mut() else {
                         break;
                     };
 
-                    if *entry.key() > price {
+                    if ask_price > price {
                         break;
                     }
 
                     Self::match_against_level(
-                        entry.get_mut(),
+                        level,
                         id,
                         &mut qty,
                         &mut self.slab,
@@ -122,23 +125,21 @@ impl OrderBook {
                         trades,
                     );
 
-                    if entry.get().is_empty() {
-                        entry.remove();
-                    }
+                    self.asks.pop_best_if_empty();
                 }
             }
             Side::Ask => {
                 while qty > 0 {
-                    let Some(mut entry) = self.bids.last_entry() else {
+                    let Some((bid_price, level)) = self.bids.best_level_mut() else {
                         break;
                     };
 
-                    if *entry.key() < price {
+                    if bid_price < price {
                         break;
                     }
 
                     Self::match_against_level(
-                        entry.get_mut(),
+                        level,
                         id,
                         &mut qty,
                         &mut self.slab,
@@ -146,9 +147,7 @@ impl OrderBook {
                         trades,
                     );
 
-                    if entry.get().is_empty() {
-                        entry.remove();
-                    }
+                    self.bids.pop_best_if_empty();
                 }
             }
         }
@@ -168,10 +167,7 @@ impl OrderBook {
                 Side::Bid => &mut self.bids,
                 Side::Ask => &mut self.asks,
             };
-            book_side
-                .entry(price)
-                .or_insert_with(PriceLevel::new)
-                .push_back(idx, &mut self.slab);
+            book_side.add_order(price, idx, &mut self.slab);
         }
     }
 
@@ -226,27 +222,18 @@ impl OrderBook {
             Side::Ask => &mut self.asks,
         };
 
-        if let Some(level) = book_side.get_mut(&price) {
-            level.unlink(idx, &mut self.slab);
-            if level.is_empty() {
-                book_side.remove(&price);
-            }
-        }
-
+        book_side.remove_order(price, idx, &mut self.slab);
         self.slab.remove(idx);
+
         true
     }
 
     pub fn best_bid(&self) -> Option<(Price, Qty)> {
-        self.bids
-            .last_key_value()
-            .map(|(&price, level)| (price, level.total_qty))
+        self.bids.best()
     }
 
     pub fn best_ask(&self) -> Option<(Price, Qty)> {
-        self.asks
-            .first_key_value()
-            .map(|(&price, level)| (price, level.total_qty))
+        self.asks.best()
     }
 }
 
@@ -260,8 +247,12 @@ impl OrderBook {
         // verify total_qty and ll integrity
         let mut resting_count = 0usize;
         for book_side in [&self.bids, &self.asks] {
-            for (&price, level) in book_side {
-                assert!(!level.is_empty(), "Empty PriceLevel left at {price}");
+            for (price, level) in book_side.iter_levels() {
+                if level.is_empty() {
+                    assert_eq!(level.tail, NULL_IDX);
+                    assert_eq!(level.total_qty, 0);
+                    continue;
+                }
                 let mut sum_qty = 0;
                 let mut curr = level.head;
                 let mut prev = NULL_IDX;
@@ -295,7 +286,7 @@ mod tests {
 
     #[test]
     fn test_resting_orders_update_bbo() {
-        let mut book = OrderBook::new(16);
+        let mut book = OrderBook::new(16, 64, 128);
         let mut trades = Vec::new();
 
         book.add_limit_order(1, Side::Bid, 100, 10, &mut trades);
@@ -310,7 +301,7 @@ mod tests {
 
     #[test]
     fn test_fifo_matching_and_partial_fill() {
-        let mut book = OrderBook::new(16);
+        let mut book = OrderBook::new(16, 64, 128);
         let mut trades = Vec::new();
 
         // FIFO so order 1 should fill before order 2
@@ -343,7 +334,7 @@ mod tests {
 
     #[test]
     fn test_mid_queue_cancel_and_cleanup() {
-        let mut book = OrderBook::new(16);
+        let mut book = OrderBook::new(16, 64, 128);
         let mut trades = Vec::new();
 
         book.add_limit_order(1, Side::Bid, 100, 10, &mut trades);
@@ -402,7 +393,7 @@ mod tests {
     proptest! {
         #[test]
         fn fuzz_order_book_invariants(actions in prop::collection::vec(action_strategy(), 1..300)) {
-            let mut book = OrderBook::new(512);
+            let mut book = OrderBook::new(512, 64, 128);
             let mut trades = Vec::new();
             let mut next_id: OrderId = 1;
 

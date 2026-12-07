@@ -8,7 +8,7 @@ fn bench_add_and_cancel(c: &mut Criterion) {
 
     c.bench_function("add_and_cancel_10k", |b| {
         b.iter(|| {
-            let mut book = OrderBook::new(16_384);
+            let mut book = OrderBook::new(16_384, 10_000, 64);
             for id in 1..=n {
                 let side = if id % 2 == 0 { Side::Bid } else { Side::Ask };
                 let price = 10_000 + (id % 50);

@@ -3,7 +3,7 @@ use hdrhistogram::Histogram;
 use std::time::Instant;
 
 fn main() {
-    let mut book = OrderBook::new(200_000);
+    let mut book = OrderBook::new(200_000, 9_000, 2048);
     let mut trades = Vec::with_capacity(64);
     let mut hist = Histogram::<u64>::new(3).unwrap();
 

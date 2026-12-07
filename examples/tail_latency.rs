@@ -9,7 +9,8 @@ fn main() {
 
     // pre-fault slab and hashmap pages
     for id in 1..=100_000u64 {
-        book.add_limit_order(id, Side::Bid, 9_000, 10, &mut trades);
+        book.add_limit_order(id, Side::Bid, 9_000, 10, &mut trades)
+            .unwrap();
     }
     for id in 1..=100_000u64 {
         book.cancel_order(id);
@@ -22,7 +23,8 @@ fn main() {
         } else {
             10_010 + (id % 50)
         };
-        book.add_limit_order(id, side, price, 10, &mut trades);
+        book.add_limit_order(id, side, price, 10, &mut trades)
+            .unwrap();
     }
 
     let mut max_ns = 0u64;
@@ -34,7 +36,8 @@ fn main() {
         trades.clear();
 
         let t0 = Instant::now();
-        book.add_limit_order(id, side, price, 10, &mut trades);
+        book.add_limit_order(id, side, price, 10, &mut trades)
+            .unwrap();
         let elapsed_ns = t0.elapsed().as_nanos() as u64;
 
         if elapsed_ns > max_ns {

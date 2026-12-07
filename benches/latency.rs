@@ -13,7 +13,8 @@ fn bench_add_and_cancel(c: &mut Criterion) {
                 let side = if id % 2 == 0 { Side::Bid } else { Side::Ask };
                 let price = 10_000 + (id % 50);
                 trades.clear();
-                book.add_limit_order(id, side, price, 10, &mut trades);
+                book.add_limit_order(id, side, price, 10, &mut trades)
+                    .unwrap();
             }
             for id in 1..=n {
                 black_box(book.cancel_order(id));
@@ -44,7 +45,8 @@ fn bench_deep_book(c: &mut Criterion) {
                 for id in 1..=N {
                     let price = BASE + (id - 1) % levels as u64;
 
-                    book.add_limit_order(id, Side::Ask, price, 10, &mut trades);
+                    book.add_limit_order(id, Side::Ask, price, 10, &mut trades)
+                        .unwrap();
                 }
 
                 let probes: Vec<_> = (0..BATCH)
@@ -57,7 +59,8 @@ fn bench_deep_book(c: &mut Criterion) {
 
                 b.iter(|| {
                     for &(id, price) in &probes {
-                        book.add_limit_order(id, Side::Ask, price, 1, &mut trades);
+                        book.add_limit_order(id, Side::Ask, price, 1, &mut trades)
+                            .unwrap();
 
                         assert!(book.cancel_order(id));
                     }

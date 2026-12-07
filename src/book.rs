@@ -27,6 +27,15 @@ pub struct Trade {
     pub qty: Qty,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderError {
+    DuplicateId,
+    InvalidPrice,
+    InvalidQuantity,
+    CapacityExceeded,
+    QuantityOverflow,
+}
+
 impl PriceLevel {
     pub fn new() -> Self {
         Self {
@@ -102,8 +111,40 @@ impl OrderBook {
         price: Price,
         mut qty: Qty,
         trades: &mut Vec<Trade>,
-    ) {
-        self.bids.price_to_idx(price);
+    ) -> Result<(), OrderError> {
+        if qty == 0 {
+            return Err(OrderError::InvalidQuantity);
+        }
+
+        let own_side = match side {
+            Side::Bid => &self.bids,
+            Side::Ask => &self.asks,
+        };
+
+        let price_idx = own_side
+            .try_price_to_idx(price)
+            .ok_or(OrderError::InvalidPrice)?;
+
+        if self.index.contains_key(&id) {
+            return Err(OrderError::DuplicateId);
+        }
+
+        own_side
+            .qty_at(price_idx)
+            .checked_add(qty)
+            .ok_or(OrderError::QuantityOverflow)?;
+
+        if self.slab.is_full() {
+            let crosses = match side {
+                Side::Bid => self.best_ask().is_some_and(|(ask, _)| price >= ask),
+
+                Side::Ask => self.best_bid().is_some_and(|(bid, _)| price <= bid),
+            };
+
+            if !crosses {
+                return Err(OrderError::CapacityExceeded);
+            }
+        }
 
         match side {
             Side::Bid => {
@@ -169,6 +210,8 @@ impl OrderBook {
             };
             book_side.add_order(price, idx, &mut self.slab);
         }
+
+        Ok(())
     }
 
     fn match_against_level(
@@ -313,10 +356,14 @@ mod tests {
         let mut book = OrderBook::new(16, 64, 128);
         let mut trades = Vec::new();
 
-        book.add_limit_order(1, Side::Bid, 100, 10, &mut trades);
-        book.add_limit_order(2, Side::Bid, 101, 5, &mut trades);
-        book.add_limit_order(3, Side::Ask, 105, 8, &mut trades);
-        book.add_limit_order(4, Side::Ask, 104, 12, &mut trades);
+        book.add_limit_order(1, Side::Bid, 100, 10, &mut trades)
+            .unwrap();
+        book.add_limit_order(2, Side::Bid, 101, 5, &mut trades)
+            .unwrap();
+        book.add_limit_order(3, Side::Ask, 105, 8, &mut trades)
+            .unwrap();
+        book.add_limit_order(4, Side::Ask, 104, 12, &mut trades)
+            .unwrap();
 
         assert!(trades.is_empty());
         assert_eq!(book.best_bid(), Some((101, 5)));
@@ -329,11 +376,14 @@ mod tests {
         let mut trades = Vec::new();
 
         // FIFO so order 1 should fill before order 2
-        book.add_limit_order(1, Side::Ask, 100, 10, &mut trades);
-        book.add_limit_order(2, Side::Ask, 100, 15, &mut trades);
+        book.add_limit_order(1, Side::Ask, 100, 10, &mut trades)
+            .unwrap();
+        book.add_limit_order(2, Side::Ask, 100, 15, &mut trades)
+            .unwrap();
 
         // fills #1 fully and #2 partially
-        book.add_limit_order(3, Side::Bid, 101, 18, &mut trades);
+        book.add_limit_order(3, Side::Bid, 101, 18, &mut trades)
+            .unwrap();
 
         assert_eq!(
             trades,
@@ -361,16 +411,20 @@ mod tests {
         let mut book = OrderBook::new(16, 64, 128);
         let mut trades = Vec::new();
 
-        book.add_limit_order(1, Side::Bid, 100, 10, &mut trades);
-        book.add_limit_order(2, Side::Bid, 100, 20, &mut trades);
-        book.add_limit_order(3, Side::Bid, 100, 30, &mut trades);
+        book.add_limit_order(1, Side::Bid, 100, 10, &mut trades)
+            .unwrap();
+        book.add_limit_order(2, Side::Bid, 100, 20, &mut trades)
+            .unwrap();
+        book.add_limit_order(3, Side::Bid, 100, 30, &mut trades)
+            .unwrap();
 
         assert!(book.cancel_order(2));
         assert!(!book.cancel_order(2));
         assert_eq!(book.best_bid(), Some((100, 40)));
 
         // should fill #1 fully and #3 partially as #2 is deleted
-        book.add_limit_order(4, Side::Ask, 100, 25, &mut trades);
+        book.add_limit_order(4, Side::Ask, 100, 25, &mut trades)
+            .unwrap();
         assert_eq!(
             trades,
             vec![
@@ -441,7 +495,7 @@ mod tests {
                 match action {
                     Action::Add { is_bid, price, qty } => {
                         let side = if is_bid { Side::Bid } else { Side::Ask };
-                        book.add_limit_order(next_id, side, price, qty, &mut trades);
+                        book.add_limit_order(next_id, side, price, qty, &mut trades).unwrap();
                         next_id += 1;
                     }
                     Action::Cancel { order_id_offset } => {
@@ -480,7 +534,7 @@ mod tests {
 
                         book.add_limit_order(
                             next_id, side, price, qty, &mut trades,
-                        );
+                        ).unwrap();
 
                         reference.add_limit_order(
                             next_id, side, price, qty, &mut ref_trades,
@@ -537,7 +591,8 @@ mod tests {
             };
 
             for (i, &price) in prices.iter().enumerate().rev() {
-                book.add_limit_order(i as OrderId + 1, side, price, 10, &mut trades);
+                book.add_limit_order(i as OrderId + 1, side, price, 10, &mut trades)
+                    .unwrap();
                 assert_eq!(best(&book), Some((price, 10)));
                 book.assert_invariants();
             }
@@ -551,7 +606,8 @@ mod tests {
             assert_eq!(best(&book), None);
             assert!(trades.is_empty());
 
-            book.add_limit_order(99, side, 1064, 5, &mut trades);
+            book.add_limit_order(99, side, 1064, 5, &mut trades)
+                .unwrap();
             assert_eq!(best(&book), Some((1064, 5)));
             book.assert_invariants();
         }
@@ -569,11 +625,13 @@ mod tests {
             };
 
             for (i, &price) in prices.iter().enumerate() {
-                book.add_limit_order(i as OrderId + 1, side, price, 10, &mut trades);
+                book.add_limit_order(i as OrderId + 1, side, price, 10, &mut trades)
+                    .unwrap();
             }
 
             // one order to consume all
-            book.add_limit_order(99, taker_side, prices[3], 40, &mut trades);
+            book.add_limit_order(99, taker_side, prices[3], 40, &mut trades)
+                .unwrap();
 
             assert_eq!(trades.len(), 4);
 
@@ -586,6 +644,77 @@ mod tests {
 
             assert_eq!(book.best_bid(), None);
             assert_eq!(book.best_ask(), None);
+            book.assert_invariants();
+        }
+    }
+
+    #[test]
+    fn test_rejection_atomicity() {
+        let mut book = OrderBook::new(1, 64, 128);
+        let mut trades = Vec::new();
+
+        book.add_limit_order(1, Side::Ask, 100, u64::MAX, &mut trades)
+            .unwrap();
+
+        let before = book.snapshot();
+
+        let cases = [
+            (1, Side::Bid, 100, 10, OrderError::DuplicateId),
+            (2, Side::Bid, 63, 10, OrderError::InvalidPrice),
+            (2, Side::Bid, 192, 10, OrderError::InvalidPrice),
+            (2, Side::Bid, 100, 0, OrderError::InvalidQuantity),
+            (2, Side::Ask, 100, 1, OrderError::QuantityOverflow),
+            (2, Side::Bid, 99, 10, OrderError::CapacityExceeded),
+        ];
+
+        for (id, side, price, qty, error) in cases {
+            assert_eq!(
+                book.add_limit_order(id, side, price, qty, &mut trades),
+                Err(error)
+            );
+
+            assert_eq!(book.snapshot(), before);
+            assert!(trades.is_empty());
+            book.assert_invariants();
+        }
+    }
+
+    #[test]
+    fn test_full_slab_crossing() {
+        for maker_side in [Side::Ask, Side::Bid] {
+            let taker_side = match maker_side {
+                Side::Ask => Side::Bid,
+                Side::Bid => Side::Ask,
+            };
+
+            let mut book = OrderBook::new(1, 64, 128);
+            let mut trades = Vec::new();
+
+            book.add_limit_order(1, maker_side, 100, 10, &mut trades)
+                .unwrap();
+
+            // partial fill, full slab
+            book.add_limit_order(2, taker_side, 100, 5, &mut trades)
+                .unwrap();
+
+            book.assert_invariants();
+
+            // slot becomes available
+            book.add_limit_order(3, taker_side, 100, 5, &mut trades)
+                .unwrap();
+
+            assert_eq!(book.best_bid(), None);
+            assert_eq!(book.best_ask(), None);
+
+            book.add_limit_order(1, maker_side, 100, 10, &mut trades)
+                .unwrap();
+
+            // consume maker and reuse its slot
+            book.add_limit_order(4, taker_side, 100, 15, &mut trades)
+                .unwrap();
+
+            assert_eq!(book.snapshot(), vec![(taker_side, 100, 4, 5)]);
+
             book.assert_invariants();
         }
     }

@@ -33,18 +33,26 @@ impl BookSide {
         }
     }
 
+    #[inline]
+    pub fn qty_at(&self, idx: usize) -> Qty {
+        self.levels[idx].total_qty
+    }
+
+    #[inline]
+    pub fn try_price_to_idx(&self, price: Price) -> Option<usize> {
+        let offset = price.checked_sub(self.base_price)?;
+
+        if offset >= self.levels.len() as Price {
+            return None;
+        }
+
+        Some(offset as usize)
+    }
+
     #[inline(always)]
     pub fn price_to_idx(&self, price: Price) -> usize {
-        let offset = price
-            .checked_sub(self.base_price)
-            .expect("price below base");
-
-        assert!(
-            offset < self.levels.len() as Price,
-            "price outside tick range"
-        );
-
-        offset as usize
+        self.try_price_to_idx(price)
+            .expect("price outside tick range")
     }
 
     #[inline(always)]

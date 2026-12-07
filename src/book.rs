@@ -278,6 +278,24 @@ impl OrderBook {
 
         assert_eq!(self.index.len(), resting_count);
     }
+
+    fn snapshot(&self) -> Vec<(Side, Price, OrderId, Qty)> {
+        let mut result = Vec::new();
+
+        for (side, book_side) in [(Side::Bid, &self.bids), (Side::Ask, &self.asks)] {
+            for (price, level) in book_side.iter_levels() {
+                let mut curr = level.head;
+
+                while curr != NULL_IDX {
+                    let order = self.slab.get(curr);
+                    result.push((side, price, order.id, order.qty));
+                    curr = order.next;
+                }
+            }
+        }
+
+        result
+    }
 }
 
 #[cfg(test)]
@@ -285,6 +303,8 @@ mod tests {
     use super::*;
     use crate::types::Side;
     use proptest::prelude::*;
+
+    use crate::reference_book::OrderBook as ReferenceBook;
 
     // unit tests
 
@@ -431,6 +451,69 @@ mod tests {
                         }
                     }
                 }
+                book.assert_invariants();
+            }
+        }
+
+        #[test]
+        fn fuzz_differential(
+            actions in prop::collection::vec(action_strategy(), 1..300)
+        ) {
+            let mut book = OrderBook::new(512, 64, 257);
+            let mut reference = ReferenceBook::new(512);
+
+            let mut trades = Vec::new();
+            let mut ref_trades = Vec::new();
+            let mut next_id: OrderId = 1;
+
+            for action in actions {
+                trades.clear();
+                ref_trades.clear();
+
+                match action {
+                    Action::Add { is_bid, price, qty } => {
+                        let side = if is_bid {
+                            Side::Bid
+                        } else {
+                            Side::Ask
+                        };
+
+                        book.add_limit_order(
+                            next_id, side, price, qty, &mut trades,
+                        );
+
+                        reference.add_limit_order(
+                            next_id, side, price, qty, &mut ref_trades,
+                        );
+
+                        next_id += 1;
+                    }
+                    Action::Cancel { order_id_offset } => {
+                        if next_id > 1 {
+                            let target =
+                                (order_id_offset as u64 % (next_id - 1)) + 1;
+
+                            prop_assert_eq!(
+                                book.cancel_order(target),
+                                reference.cancel_order(target),
+                            );
+                        }
+                    }
+                }
+
+                prop_assert_eq!(trades.len(), ref_trades.len());
+
+                for (a, b) in trades.iter().zip(ref_trades.iter()) {
+                    prop_assert_eq!(a.maker_id, b.maker_id);
+                    prop_assert_eq!(a.taker_id, b.taker_id);
+                    prop_assert_eq!(a.price, b.price);
+                    prop_assert_eq!(a.qty, b.qty);
+                }
+
+                prop_assert_eq!(book.best_bid(), reference.best_bid());
+                prop_assert_eq!(book.best_ask(), reference.best_ask());
+                prop_assert_eq!(book.snapshot(), reference.snapshot());
+
                 book.assert_invariants();
             }
         }

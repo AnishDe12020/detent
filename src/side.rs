@@ -10,6 +10,8 @@ pub struct BookSide {
     levels: Vec<PriceLevel>,
     bitmap: Vec<u64>,
     best_idx: Option<usize>,
+    summary: Vec<u64>,
+    root: Vec<u64>,
 }
 
 impl BookSide {
@@ -20,6 +22,8 @@ impl BookSide {
             "price range overflow"
         );
         let num_words = num_ticks.div_ceil(64);
+        let num_summary_words = num_words.div_ceil(64);
+        let num_root_words = num_summary_words.div_ceil(64);
 
         let mut levels = Vec::with_capacity(num_ticks);
         levels.resize_with(num_ticks, PriceLevel::new);
@@ -30,6 +34,8 @@ impl BookSide {
             levels,
             bitmap: vec![0u64; num_words],
             best_idx: None,
+            summary: vec![0u64; num_summary_words],
+            root: vec![0u64; num_root_words],
         }
     }
 
@@ -82,7 +88,7 @@ impl BookSide {
         level.push_back(slab_idx, slab);
 
         if was_empty {
-            self.bitmap[idx >> 6] |= 1u64 << (idx & 63);
+            self.mark_occupied(idx);
             self.best_idx = Some(match (self.best_idx, self.side) {
                 (None, _) => idx,
                 (Some(best), Side::Bid) => best.max(idx),
@@ -113,35 +119,76 @@ impl BookSide {
 
     #[inline(always)]
     fn clear_level(&mut self, idx: usize) {
-        self.bitmap[idx >> 6] &= !(1u64 << (idx & 63));
+        let w = idx >> 6;
+
+        self.bitmap[w] &= !(1u64 << (idx & 63));
+
+        if self.bitmap[w] == 0 {
+            let s = w >> 6;
+
+            self.summary[s] &= !(1u64 << (w & 63));
+
+            if self.summary[s] == 0 {
+                self.root[s >> 6] &= !(1u64 << (s & 63));
+            }
+        }
+
         if self.best_idx == Some(idx) {
-            self.best_idx = match self.side {
-                Side::Ask => self.find_next_ask(idx >> 6),
-                Side::Bid => self.find_next_bid(idx >> 6),
-            }
+            self.best_idx = self.find_best(w);
+        }
+    }
+
+    #[inline(always)]
+    fn best_bit(&self, word: u64) -> usize {
+        debug_assert_ne!(word, 0);
+
+        match self.side {
+            Side::Ask => word.trailing_zeros() as usize,
+            Side::Bid => 63 - word.leading_zeros() as usize,
         }
     }
 
     #[inline]
-    fn find_next_ask(&self, start_word: usize) -> Option<usize> {
-        for w in start_word..self.bitmap.len() {
-            let word = self.bitmap[w];
-            if word != 0 {
-                return Some((w << 6) + word.trailing_zeros() as usize);
-            }
+    fn find_best(&self, old_word: usize) -> Option<usize> {
+        let word = self.bitmap[old_word];
+
+        if word != 0 {
+            return Some((old_word << 6) + self.best_bit(word));
         }
-        None
+
+        let mut s = old_word >> 6;
+
+        if self.summary[s] == 0 {
+            let r = match self.side {
+                Side::Ask => self.root.iter().position(|&w| w != 0),
+                Side::Bid => self.root.iter().rposition(|&w| w != 0),
+            }?;
+
+            s = (r << 6) + self.best_bit(self.root[r]);
+        }
+
+        let w = (s << 6) + self.best_bit(self.summary[s]);
+
+        Some((w << 6) + self.best_bit(self.bitmap[w]))
     }
 
-    #[inline]
-    fn find_next_bid(&self, start_word: usize) -> Option<usize> {
-        for w in (0..=start_word).rev() {
-            let word = self.bitmap[w];
-            if word != 0 {
-                return Some((w << 6) + (63 - word.leading_zeros() as usize));
+    #[inline(always)]
+    fn mark_occupied(&mut self, idx: usize) {
+        let w = idx >> 6;
+        let old = self.bitmap[w];
+
+        self.bitmap[w] = old | (1u64 << (idx & 63));
+
+        if old == 0 {
+            let s = w >> 6;
+            let old_summary = self.summary[s];
+
+            self.summary[s] = old_summary | (1u64 << (w & 63));
+
+            if old_summary == 0 {
+                self.root[s >> 6] |= 1u64 << (s & 63);
             }
         }
-        None
     }
 }
 
@@ -174,6 +221,22 @@ impl BookSide {
         let remainder = self.levels.len() & 63;
         if remainder != 0 {
             assert_eq!(self.bitmap.last().unwrap() >> remainder, 0);
+        }
+
+        for (i, words) in self.bitmap.chunks(64).enumerate() {
+            let expected = words.iter().enumerate().fold(0u64, |acc, (bit, &word)| {
+                acc | (u64::from(word != 0) << bit)
+            });
+
+            assert_eq!(self.summary[i], expected);
+        }
+
+        for (i, words) in self.summary.chunks(64).enumerate() {
+            let expected = words.iter().enumerate().fold(0u64, |acc, (bit, &word)| {
+                acc | (u64::from(word != 0) << bit)
+            });
+
+            assert_eq!(self.root[i], expected);
         }
     }
 }

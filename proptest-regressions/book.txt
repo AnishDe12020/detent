@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1b14eb2971fa34490d8a7b162cdd512720759980f2053730f8fa21b9c0899409 # shrinks to actions = [Add { is_bid: true, price: 101, qty: 1 }, Add { is_bid: false, price: 95, qty: 1 }]
+cc 2476a0a0936fb70f0ddcff1944d8aa50b87d97d308ff6dcd77f5e3d7a65e50ad # shrinks to actions = [Add { is_bid: false, price: 95, qty: 1 }, Add { is_bid: false, price: 95, qty: 1 }, Add { is_bid: true, price: 95, qty: 1 }]

@@ -33,6 +33,7 @@ pub enum OrderError {
     InvalidQuantity,
     CapacityExceeded,
     QuantityOverflow,
+    TradeBufferTooSmall,
 }
 
 impl PriceLevel {
@@ -133,15 +134,25 @@ impl OrderBook {
             .checked_add(qty)
             .ok_or(OrderError::QuantityOverflow)?;
 
-        if self.slab.is_full() {
+        let full = self.slab.is_full();
+
+        let max_fills = qty.min(self.index.len() as Qty) as usize;
+        let available = trades.capacity() - trades.len();
+        let lacks_output = max_fills > available;
+
+        if full || lacks_output {
             let crosses = match side {
                 Side::Bid => self.best_ask().is_some_and(|(ask, _)| price >= ask),
 
                 Side::Ask => self.best_bid().is_some_and(|(bid, _)| price <= bid),
             };
 
-            if !crosses {
+            if full && !crosses {
                 return Err(OrderError::CapacityExceeded);
+            }
+
+            if crosses && lacks_output {
+                return Err(OrderError::TradeBufferTooSmall);
             }
         }
 
@@ -234,6 +245,8 @@ impl OrderBook {
             *qty -= fill_qty;
             level.total_qty -= fill_qty;
 
+            debug_assert!(trades.len() < trades.capacity());
+
             trades.push(Trade {
                 maker_id,
                 taker_id,
@@ -322,7 +335,7 @@ impl OrderBook {
     }
 
     fn snapshot(&self) -> Vec<(Side, Price, OrderId, Qty)> {
-        let mut result = Vec::new();
+        let mut result = Vec::with_capacity(512);
 
         for (side, book_side) in [(Side::Bid, &self.bids), (Side::Ask, &self.asks)] {
             for (price, level) in book_side.iter_levels() {
@@ -353,7 +366,7 @@ mod tests {
     #[test]
     fn test_resting_orders_update_bbo() {
         let mut book = OrderBook::new(16, 64, 128);
-        let mut trades = Vec::new();
+        let mut trades = Vec::with_capacity(512);
 
         book.add_limit_order(1, Side::Bid, 100, 10, &mut trades)
             .unwrap();
@@ -372,7 +385,7 @@ mod tests {
     #[test]
     fn test_fifo_matching_and_partial_fill() {
         let mut book = OrderBook::new(16, 64, 128);
-        let mut trades = Vec::new();
+        let mut trades = Vec::with_capacity(512);
 
         // FIFO so order 1 should fill before order 2
         book.add_limit_order(1, Side::Ask, 100, 10, &mut trades)
@@ -408,7 +421,7 @@ mod tests {
     #[test]
     fn test_mid_queue_cancel_and_cleanup() {
         let mut book = OrderBook::new(16, 64, 128);
-        let mut trades = Vec::new();
+        let mut trades = Vec::with_capacity(512);
 
         book.add_limit_order(1, Side::Bid, 100, 10, &mut trades)
             .unwrap();
@@ -486,7 +499,7 @@ mod tests {
         #[test]
         fn fuzz_order_book_invariants(actions in prop::collection::vec(action_strategy(), 1..300)) {
             let mut book = OrderBook::new(512, 64, 257);
-            let mut trades = Vec::new();
+            let mut trades = Vec::with_capacity(512);
             let mut next_id: OrderId = 1;
 
             for action in actions {
@@ -515,7 +528,7 @@ mod tests {
             let mut book = OrderBook::new(512, 64, 257);
             let mut reference = ReferenceBook::new(512);
 
-            let mut trades = Vec::new();
+            let mut trades = Vec::with_capacity(512);
             let mut ref_trades = Vec::new();
             let mut next_id: OrderId = 1;
 
@@ -576,7 +589,7 @@ mod tests {
     fn test_bitmap_sparse_cancellation() {
         for side in [Side::Ask, Side::Bid] {
             let mut book = OrderBook::new(16, 1000, 193);
-            let mut trades = Vec::new();
+            let mut trades = Vec::with_capacity(512);
 
             // deliberately skip 1128-1191
             let prices = match side {
@@ -616,7 +629,7 @@ mod tests {
     fn test_bitmap_multi_level_sweep() {
         for side in [Side::Ask, Side::Bid] {
             let mut book = OrderBook::new(16, 1000, 193);
-            let mut trades = Vec::new();
+            let mut trades = Vec::with_capacity(512);
 
             let (prices, taker_side) = match side {
                 Side::Ask => ([1000, 1063, 1064, 1192], Side::Bid),
@@ -650,7 +663,7 @@ mod tests {
     #[test]
     fn test_rejection_atomicity() {
         let mut book = OrderBook::new(1, 64, 128);
-        let mut trades = Vec::new();
+        let mut trades = Vec::with_capacity(512);
 
         book.add_limit_order(1, Side::Ask, 100, u64::MAX, &mut trades)
             .unwrap();
@@ -687,7 +700,7 @@ mod tests {
             };
 
             let mut book = OrderBook::new(1, 64, 128);
-            let mut trades = Vec::new();
+            let mut trades = Vec::with_capacity(512);
 
             book.add_limit_order(1, maker_side, 100, 10, &mut trades)
                 .unwrap();
@@ -716,5 +729,41 @@ mod tests {
 
             book.assert_invariants();
         }
+    }
+
+    #[test]
+    fn test_trade_output_capacity() {
+        let mut book = OrderBook::new(4, 64, 128);
+        let mut trades = Vec::new();
+
+        book.add_limit_order(1, Side::Ask, 100, 1, &mut trades)
+            .unwrap();
+
+        book.add_limit_order(2, Side::Ask, 101, 1, &mut trades)
+            .unwrap();
+
+        let before = book.snapshot();
+
+        assert_eq!(
+            book.add_limit_order(3, Side::Bid, 101, 2, &mut trades),
+            Err(OrderError::TradeBufferTooSmall)
+        );
+
+        assert_eq!(book.snapshot(), before);
+        assert!(trades.is_empty());
+
+        trades.reserve_exact(2);
+        let capacity = trades.capacity();
+
+        book.add_limit_order(3, Side::Bid, 101, 2, &mut trades)
+            .unwrap();
+
+        assert_eq!(trades.len(), 2);
+        assert_eq!(trades[0].maker_id, 1);
+        assert_eq!(trades[1].maker_id, 2);
+        assert_eq!(trades.capacity(), capacity);
+        assert_eq!(book.best_ask(), None);
+
+        book.assert_invariants();
     }
 }

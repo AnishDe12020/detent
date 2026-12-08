@@ -134,7 +134,7 @@ impl OrderIndex {
         Some(removed.idx)
     }
 
-    #[cfg(test)]
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.len
     }

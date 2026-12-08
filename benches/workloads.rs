@@ -522,7 +522,7 @@ fn execute(book: &mut OrderBook, trades: &mut Vec<Trade>, event: Event) {
 
 fn setup(f: &Fixture) -> (OrderBook, Vec<Trade>) {
     let mut book = new_book(MIXED_CAP, MIXED_TICKS);
-    let mut trades = Vec::with_capacity(f.max_fills);
+    let mut trades = Vec::with_capacity(f.max_fills.max(256));
     // Identical warm-up across versions: touch the slab and grow the old
     // dynamic ID map outside the measured replay. Does not prove zero faults.
     for i in 0..MIXED_CAP as u64 {

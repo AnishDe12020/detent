@@ -34,6 +34,7 @@ pub enum OrderError {
     CapacityExceeded,
     QuantityOverflow,
     TradeBufferTooSmall,
+    UnknownOrder,
 }
 
 impl PriceLevel {
@@ -159,21 +160,7 @@ impl OrderBook {
         self.match_order(id, side, price, &mut qty, trades);
 
         if qty > 0 {
-            let idx = self.slab.insert(Order {
-                id,
-                price,
-                qty,
-                side,
-                prev: NULL_IDX,
-                next: NULL_IDX,
-            });
-            self.index.insert(id, idx);
-
-            let book_side = match side {
-                Side::Bid => &mut self.bids,
-                Side::Ask => &mut self.asks,
-            };
-            book_side.add_order(price, idx, &mut self.slab);
+            self.rest_order(id, side, price, qty);
         }
 
         Ok(())
@@ -200,6 +187,78 @@ impl OrderBook {
         trades: &mut Vec<Trade>,
     ) -> Result<Qty, OrderError> {
         self.execute_immediate(id, side, Some(price), qty, trades)
+    }
+
+    pub fn modify_order(
+        &mut self,
+        id: OrderId,
+        new_price: Price,
+        mut new_qty: Qty,
+        trades: &mut Vec<Trade>,
+    ) -> Result<(), OrderError> {
+        if new_qty == 0 {
+            return Err(OrderError::InvalidQuantity);
+        }
+
+        let idx = *self.index.get(&id).ok_or(OrderError::UnknownOrder)?;
+
+        let (side, old_price, old_qty) = {
+            let order = self.slab.get(idx);
+            (order.side, order.price, order.qty)
+        };
+
+        let own_side = match side {
+            Side::Bid => &mut self.bids,
+            Side::Ask => &mut self.asks,
+        };
+
+        let price_idx = own_side
+            .try_price_to_idx(new_price)
+            .ok_or(OrderError::InvalidPrice)?;
+
+        if new_price == old_price && new_qty <= old_qty {
+            if new_qty < old_qty {
+                own_side.reduce_order_at(price_idx, idx, new_qty, &mut self.slab);
+            }
+
+            return Ok(());
+        }
+
+        let mut target_qty = own_side.qty_at(price_idx);
+
+        if new_price == old_price {
+            target_qty -= old_qty;
+        }
+
+        target_qty
+            .checked_add(new_qty)
+            .ok_or(OrderError::QuantityOverflow)?;
+
+        let max_fills = new_qty.min((self.index.len() - 1) as Qty) as usize;
+
+        let available = trades.capacity() - trades.len();
+
+        if max_fills > available {
+            let crosses = match side {
+                Side::Bid => self.best_ask().is_some_and(|(ask, _)| new_price >= ask),
+
+                Side::Ask => self.best_bid().is_some_and(|(bid, _)| new_price <= bid),
+            };
+
+            if crosses {
+                return Err(OrderError::TradeBufferTooSmall);
+            }
+        }
+
+        assert!(self.cancel_order(id));
+
+        self.match_order(id, side, new_price, &mut new_qty, trades);
+
+        if new_qty > 0 {
+            self.rest_order(id, side, new_price, new_qty);
+        }
+
+        Ok(())
     }
 
     #[inline]
@@ -346,6 +405,27 @@ impl OrderBook {
                 slab.remove(resting_idx);
             }
         }
+    }
+
+    #[inline]
+    fn rest_order(&mut self, id: OrderId, side: Side, price: Price, qty: Qty) {
+        let idx = self.slab.insert(Order {
+            id,
+            price,
+            qty,
+            side,
+            prev: NULL_IDX,
+            next: NULL_IDX,
+        });
+
+        self.index.insert(id, idx);
+
+        let book_side = match side {
+            Side::Bid => &mut self.bids,
+            Side::Ask => &mut self.asks,
+        };
+
+        book_side.add_order(price, idx, &mut self.slab);
     }
 
     pub fn cancel_order(&mut self, id: OrderId) -> bool {
@@ -943,5 +1023,86 @@ mod tests {
 
             book.assert_invariants();
         }
+    }
+
+    #[test]
+    fn test_modify_priority() {
+        let mut book = OrderBook::new(2, 64, 128);
+        let mut trades = Vec::with_capacity(2);
+
+        book.add_limit_order(1, Side::Ask, 100, 10, &mut trades)
+            .unwrap();
+
+        book.add_limit_order(2, Side::Ask, 100, 10, &mut trades)
+            .unwrap();
+
+        book.modify_order(1, 100, 5, &mut trades).unwrap();
+
+        assert_eq!(
+            book.snapshot(),
+            vec![(Side::Ask, 100, 1, 5), (Side::Ask, 100, 2, 10),]
+        );
+
+        let before = book.snapshot();
+
+        assert_eq!(
+            book.modify_order(1, 100, u64::MAX, &mut trades),
+            Err(OrderError::QuantityOverflow)
+        );
+
+        assert_eq!(book.snapshot(), before);
+
+        book.modify_order(1, 100, 8, &mut trades).unwrap();
+
+        assert_eq!(
+            book.snapshot(),
+            vec![(Side::Ask, 100, 2, 10), (Side::Ask, 100, 1, 8),]
+        );
+
+        book.add_market_order(3, Side::Bid, 11, &mut trades)
+            .unwrap();
+
+        assert_eq!(trades[0].maker_id, 2);
+        assert_eq!(trades[1].maker_id, 1);
+        assert_eq!(book.best_ask(), Some((100, 7)));
+
+        book.assert_invariants();
+    }
+
+    #[test]
+    fn test_modify_crossing_atomicity() {
+        let mut book = OrderBook::new(3, 64, 128);
+        let mut trades = Vec::new();
+
+        book.add_limit_order(1, Side::Bid, 99, 5, &mut trades)
+            .unwrap();
+
+        book.add_limit_order(2, Side::Ask, 100, 3, &mut trades)
+            .unwrap();
+
+        book.add_limit_order(3, Side::Ask, 101, 4, &mut trades)
+            .unwrap();
+
+        let before = book.snapshot();
+
+        assert_eq!(
+            book.modify_order(1, 101, 10, &mut trades),
+            Err(OrderError::TradeBufferTooSmall)
+        );
+
+        assert_eq!(book.snapshot(), before);
+        assert!(trades.is_empty());
+
+        trades.reserve_exact(2);
+
+        book.modify_order(1, 101, 10, &mut trades).unwrap();
+
+        assert_eq!(trades.len(), 2);
+        assert_eq!(trades[0].maker_id, 2);
+        assert_eq!(trades[1].maker_id, 3);
+
+        assert_eq!(book.snapshot(), vec![(Side::Bid, 101, 1, 3)]);
+
+        book.assert_invariants();
     }
 }

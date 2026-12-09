@@ -190,6 +190,25 @@ impl BookSide {
             }
         }
     }
+
+    #[inline]
+    pub fn reduce_order_at(
+        &mut self,
+        price_idx: usize,
+        slab_idx: SlabIdx,
+        new_qty: Qty,
+        slab: &mut OrderSlab,
+    ) {
+        let order = slab.get_mut(slab_idx);
+
+        debug_assert!(new_qty > 0);
+        debug_assert!(new_qty < order.qty);
+
+        let reduction = order.qty - new_qty;
+
+        self.levels[price_idx].total_qty -= reduction;
+        order.qty = new_qty;
+    }
 }
 
 #[cfg(test)]

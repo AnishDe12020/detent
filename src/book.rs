@@ -179,16 +179,55 @@ impl OrderBook {
         Ok(())
     }
 
+    #[inline]
     pub fn add_market_order(
         &mut self,
         id: OrderId,
         side: Side,
+        qty: Qty,
+        trades: &mut Vec<Trade>,
+    ) -> Result<Qty, OrderError> {
+        self.execute_immediate(id, side, None, qty, trades)
+    }
+
+    #[inline]
+    pub fn add_ioc_order(
+        &mut self,
+        id: OrderId,
+        side: Side,
+        price: Price,
+        qty: Qty,
+        trades: &mut Vec<Trade>,
+    ) -> Result<Qty, OrderError> {
+        self.execute_immediate(id, side, Some(price), qty, trades)
+    }
+
+    #[inline]
+    fn execute_immediate(
+        &mut self,
+        id: OrderId,
+        side: Side,
+        limit: Option<Price>,
         mut qty: Qty,
         trades: &mut Vec<Trade>,
     ) -> Result<Qty, OrderError> {
         if qty == 0 {
             return Err(OrderError::InvalidQuantity);
         }
+
+        let price = match limit {
+            Some(price) => {
+                self.bids
+                    .try_price_to_idx(price)
+                    .ok_or(OrderError::InvalidPrice)?;
+
+                price
+            }
+            None => match side {
+                Side::Bid => Price::MAX,
+                Side::Ask => Price::MIN,
+            },
+        };
 
         if self.index.contains_key(&id) {
             return Err(OrderError::DuplicateId);
@@ -198,20 +237,16 @@ impl OrderBook {
         let available = trades.capacity() - trades.len();
 
         if max_fills > available {
-            let has_liq = match side {
-                Side::Bid => self.best_ask().is_some(),
-                Side::Ask => self.best_bid().is_some(),
+            let crosses = match side {
+                Side::Bid => self.best_ask().is_some_and(|(ask, _)| price >= ask),
+
+                Side::Ask => self.best_bid().is_some_and(|(bid, _)| price <= bid),
             };
 
-            if has_liq {
+            if crosses {
                 return Err(OrderError::TradeBufferTooSmall);
             }
         }
-
-        let price = match side {
-            Side::Bid => Price::MAX,
-            Side::Ask => Price::MIN,
-        };
 
         self.match_order(id, side, price, &mut qty, trades);
 
@@ -840,7 +875,6 @@ mod tests {
             book.add_limit_order(2, maker_side, prices[1], 15, &mut trades)
                 .unwrap();
 
-            // Full slab, but market orders do not need a slot.
             let remaining = book.add_market_order(3, side, 30, &mut trades).unwrap();
 
             assert_eq!(remaining, 5);
@@ -856,6 +890,56 @@ mod tests {
 
             assert_eq!(book.best_bid(), None);
             assert_eq!(book.best_ask(), None);
+
+            book.assert_invariants();
+        }
+    }
+
+    #[test]
+    fn test_ioc_order() {
+        for side in [Side::Bid, Side::Ask] {
+            let (maker_side, prices, passive_price) = match side {
+                Side::Bid => (Side::Ask, [100, 101], 99),
+                Side::Ask => (Side::Bid, [101, 100], 102),
+            };
+
+            let mut book = OrderBook::new(2, 64, 128);
+            let mut trades = Vec::new();
+
+            book.add_limit_order(1, maker_side, prices[0], 5, &mut trades)
+                .unwrap();
+
+            book.add_limit_order(2, maker_side, prices[1], 7, &mut trades)
+                .unwrap();
+
+            let before = book.snapshot();
+
+            assert_eq!(
+                book.add_ioc_order(3, side, passive_price, 10, &mut trades,),
+                Ok(10)
+            );
+
+            assert_eq!(
+                book.add_ioc_order(3, side, prices[0], 10, &mut trades,),
+                Err(OrderError::TradeBufferTooSmall)
+            );
+
+            assert_eq!(book.snapshot(), before);
+            assert!(trades.is_empty());
+
+            trades.reserve_exact(2);
+
+            assert_eq!(
+                book.add_ioc_order(3, side, prices[0], 10, &mut trades,),
+                Ok(5)
+            );
+
+            assert_eq!(trades.len(), 1);
+            assert_eq!(trades[0].maker_id, 1);
+            assert_eq!(trades[0].qty, 5);
+            assert_eq!(trades[0].price, prices[0]);
+
+            assert_eq!(book.snapshot(), vec![(maker_side, prices[1], 2, 7)]);
 
             book.assert_invariants();
         }

@@ -156,9 +156,80 @@ impl OrderBook {
             }
         }
 
+        self.match_order(id, side, price, &mut qty, trades);
+
+        if qty > 0 {
+            let idx = self.slab.insert(Order {
+                id,
+                price,
+                qty,
+                side,
+                prev: NULL_IDX,
+                next: NULL_IDX,
+            });
+            self.index.insert(id, idx);
+
+            let book_side = match side {
+                Side::Bid => &mut self.bids,
+                Side::Ask => &mut self.asks,
+            };
+            book_side.add_order(price, idx, &mut self.slab);
+        }
+
+        Ok(())
+    }
+
+    pub fn add_market_order(
+        &mut self,
+        id: OrderId,
+        side: Side,
+        mut qty: Qty,
+        trades: &mut Vec<Trade>,
+    ) -> Result<Qty, OrderError> {
+        if qty == 0 {
+            return Err(OrderError::InvalidQuantity);
+        }
+
+        if self.index.contains_key(&id) {
+            return Err(OrderError::DuplicateId);
+        }
+
+        let max_fills = qty.min(self.index.len() as Qty) as usize;
+        let available = trades.capacity() - trades.len();
+
+        if max_fills > available {
+            let has_liq = match side {
+                Side::Bid => self.best_ask().is_some(),
+                Side::Ask => self.best_bid().is_some(),
+            };
+
+            if has_liq {
+                return Err(OrderError::TradeBufferTooSmall);
+            }
+        }
+
+        let price = match side {
+            Side::Bid => Price::MAX,
+            Side::Ask => Price::MIN,
+        };
+
+        self.match_order(id, side, price, &mut qty, trades);
+
+        Ok(qty)
+    }
+
+    #[inline]
+    fn match_order(
+        &mut self,
+        id: OrderId,
+        side: Side,
+        price: Price,
+        mut qty: &mut Qty,
+        trades: &mut Vec<Trade>,
+    ) {
         match side {
             Side::Bid => {
-                while qty > 0 {
+                while *qty > 0 {
                     let Some((ask_price, level)) = self.asks.best_level_mut() else {
                         break;
                     };
@@ -180,7 +251,7 @@ impl OrderBook {
                 }
             }
             Side::Ask => {
-                while qty > 0 {
+                while *qty > 0 {
                     let Some((bid_price, level)) = self.bids.best_level_mut() else {
                         break;
                     };
@@ -202,26 +273,6 @@ impl OrderBook {
                 }
             }
         }
-
-        if qty > 0 {
-            let idx = self.slab.insert(Order {
-                id,
-                price,
-                qty,
-                side,
-                prev: NULL_IDX,
-                next: NULL_IDX,
-            });
-            self.index.insert(id, idx);
-
-            let book_side = match side {
-                Side::Bid => &mut self.bids,
-                Side::Ask => &mut self.asks,
-            };
-            book_side.add_order(price, idx, &mut self.slab);
-        }
-
-        Ok(())
     }
 
     fn match_against_level(
@@ -765,5 +816,48 @@ mod tests {
         assert_eq!(book.best_ask(), None);
 
         book.assert_invariants();
+    }
+
+    #[test]
+    fn test_market_order_sweep() {
+        for side in [Side::Bid, Side::Ask] {
+            let maker_side = match side {
+                Side::Bid => Side::Ask,
+                Side::Ask => Side::Bid,
+            };
+
+            let prices = match side {
+                Side::Bid => [100, 101],
+                Side::Ask => [101, 100],
+            };
+
+            let mut book = OrderBook::new(2, 64, 128);
+            let mut trades = Vec::with_capacity(2);
+
+            book.add_limit_order(1, maker_side, prices[0], 10, &mut trades)
+                .unwrap();
+
+            book.add_limit_order(2, maker_side, prices[1], 15, &mut trades)
+                .unwrap();
+
+            // Full slab, but market orders do not need a slot.
+            let remaining = book.add_market_order(3, side, 30, &mut trades).unwrap();
+
+            assert_eq!(remaining, 5);
+            assert_eq!(trades.len(), 2);
+
+            assert_eq!(trades[0].maker_id, 1);
+            assert_eq!(trades[0].price, prices[0]);
+            assert_eq!(trades[0].qty, 10);
+
+            assert_eq!(trades[1].maker_id, 2);
+            assert_eq!(trades[1].price, prices[1]);
+            assert_eq!(trades[1].qty, 15);
+
+            assert_eq!(book.best_bid(), None);
+            assert_eq!(book.best_ask(), None);
+
+            book.assert_invariants();
+        }
     }
 }

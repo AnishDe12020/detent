@@ -11,6 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(feature = "allocation-check")]
+#[path = "support/allocation_check.rs"]
+mod allocation_check;
+
 const BASE: Price = 10_000;
 const MIXED_TICKS: usize = 4096;
 const MIXED_CAP: usize = 16_384;
@@ -643,6 +647,12 @@ fn mixed_tail() {
     }
 }
 
+#[cfg(feature = "allocation-check")]
+fn main() {
+    allocation_check::run();
+}
+
+#[cfg(not(feature = "allocation-check"))]
 fn main() {
     if std::env::var_os("DETENT_MIXED_TAIL").is_some() {
         mixed_tail();

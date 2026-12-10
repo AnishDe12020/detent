@@ -384,6 +384,34 @@ fn verify_sparse(side: Side) -> bool {
     })
 }
 
+fn verify_all_orders(bursty: bool, rounds: usize) -> bool {
+    use super::m5_semantics as m5;
+
+    let f = m5::build_fixture(bursty);
+    let (mut book, mut trades) = m5::new_state();
+
+    let capacity = trades.capacity();
+    let commands = rounds * m5::commands_per_round(&f);
+
+    let label = if bursty {
+        "all_orders/bursty"
+    } else {
+        "all_orders/steady"
+    };
+
+    check(label, commands, || {
+        for _ in 0..rounds {
+            m5::seed(&f, &mut book, &mut trades);
+
+            m5::replay::<true>(&f, &mut book, &mut trades);
+
+            m5::drain(&f, &mut book, &mut trades);
+
+            assert_eq!(trades.capacity(), capacity);
+        }
+    })
+}
+
 pub(super) fn run() {
     const ROUNDS: usize = 128;
     const CHURN: usize = 1_000_000;
@@ -398,6 +426,8 @@ pub(super) fn run() {
     passed &= verify_mixed(false, ROUNDS);
     passed &= verify_mixed(true, ROUNDS);
     passed &= verify_churn(CHURN);
+    passed &= verify_all_orders(false, ROUNDS);
+    passed &= verify_all_orders(true, ROUNDS);
     assert!(passed, "one or more monitored regions called the allocator");
     println!("PASS: zero Rust global allocator calls across all monitored regions");
 }

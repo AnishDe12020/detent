@@ -5,6 +5,10 @@ use crate::{
     types::{NULL_IDX, Order, OrderId, Price, Qty, Side, SlabIdx},
 };
 
+#[cfg(test)]
+#[path = "../test_support/m5_semantics.rs"]
+mod m5_semantics;
+
 pub struct PriceLevel {
     head: SlabIdx,
     tail: SlabIdx,
@@ -842,6 +846,39 @@ mod tests {
 
                 book.assert_invariants();
             }
+        }
+
+        #[test]
+        fn fuzz_all_order_types(
+            seed in any::<u64>(),
+            cap in 0usize..=16,
+            ticks in prop::sample::select(vec![
+                1usize, 63, 64, 65, 128, 193, 257
+            ]),
+            base_mode in 0u8..3,
+            output_slots in 0usize..=16,
+        ) {
+
+            let base = match base_mode {
+                0 => 0,
+                1 => 10_000,
+                _ => u64::MAX - (ticks as u64 - 1),
+            };
+
+            super::m5_semantics::verify_random(
+                seed,
+                cap,
+                base,
+                ticks,
+                output_slots,
+                |book, model| {
+                    book.assert_invariants();
+                    assert_eq!(
+                        book.snapshot(),
+                        model.snapshot()
+                    );
+                },
+            )
         }
     }
 

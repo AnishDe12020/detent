@@ -2,7 +2,7 @@
 //! M1: change the constructor in new_book() to OrderBook::new(cap).
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group};
 use detent::{
-    book::{OrderBook, Trade},
+    book::{OrderBook, OrderError, Trade},
     types::{OrderId, Price, Qty, Side},
 };
 use std::{
@@ -14,6 +14,9 @@ use std::{
 #[cfg(feature = "allocation-check")]
 #[path = "support/allocation_check.rs"]
 mod allocation_check;
+
+#[path = "../test_support/m5_semantics.rs"]
+mod m5_semantics;
 
 const BASE: Price = 10_000;
 const MIXED_TICKS: usize = 4096;
@@ -599,7 +602,53 @@ fn bench_mixed(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_sparse_bbo, bench_mixed);
+fn bench_all_orders(c: &mut Criterion) {
+    use m5_semantics as m5;
+
+    let mut group = c.benchmark_group("all_orders");
+
+    group
+        .sample_size(30)
+        .warm_up_time(Duration::from_secs(1))
+        .measurement_time(Duration::from_secs(3));
+
+    group.throughput(Throughput::Elements(m5::EVENTS as u64));
+
+    for bursty in [false, true] {
+        let label = if bursty { "bursty" } else { "steady" };
+
+        let f = m5::build_fixture(bursty);
+
+        // Verify every outcome, trade and BBO before timing.
+        {
+            let (mut book, mut trades) = m5::new_state();
+            m5::seed(&f, &mut book, &mut trades);
+            m5::replay::<true>(&f, &mut book, &mut trades);
+            m5::drain(&f, &mut book, &mut trades);
+        }
+
+        group.bench_function(label, |b| {
+            b.iter_batched_ref(
+                || {
+                    let (mut book, mut trades) = m5::new_state();
+
+                    m5::warm(&mut book, &mut trades);
+                    m5::seed(&f, &mut book, &mut trades);
+
+                    (book, trades)
+                },
+                |(book, trades)| {
+                    m5::replay::<false>(&f, book, trades);
+                },
+                BatchSize::PerIteration,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+criterion_group!(benches, bench_sparse_bbo, bench_mixed, bench_all_orders);
 // Opt-in individual-event timing for the very same mixed trace.
 // Unlike Criterion throughput, this includes per-event timer overhead.
 fn mixed_tail() {

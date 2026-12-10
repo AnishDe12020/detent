@@ -221,7 +221,7 @@ impl OrderBook {
             return Err(OrderError::InsufficientLiquidity);
         }
 
-        let max_fills = qty.min((self.index.len() - 1) as Qty) as usize;
+        let max_fills = qty.min(self.index.len() as Qty) as usize;
 
         let available = trades.capacity() - trades.len();
 

@@ -336,6 +336,21 @@ fn main() {
 
 #[cfg(not(feature = "allocation-check"))]
 fn main() {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        if std::env::var_os("DETENT_TSC_TAIL").is_some() {
+            all_orders::measure::tsc_tail();
+            return;
+        }
+
+        if let Ok(mode) = std::env::var("DETENT_PROFILE") {
+            assert!(mode == "steady" || mode == "bursty");
+
+            all_orders::measure::profile(mode == "bursty");
+            return;
+        }
+    }
+
     if std::env::var_os("DETENT_MIXED_TAIL").is_some() {
         mixed_tail();
     } else {

@@ -20,3 +20,4 @@ pub(crate) struct Order {
     pub(crate) prev: SlabIdx,
     pub(crate) next: SlabIdx,
 }
+const _: () = assert!(std::mem::size_of::<Order>() == 32);

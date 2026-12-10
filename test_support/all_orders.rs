@@ -5,6 +5,13 @@ use super::{
 };
 use std::hint::black_box;
 
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    not(feature = "allocation-check")
+))]
+pub mod measure;
+
 // New benchmark fixture. Keep the original M1-compatible mixed traces intact.
 struct Expected {
     outcome: Outcome,

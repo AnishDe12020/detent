@@ -85,7 +85,7 @@ pub struct Model {
 }
 
 impl Model {
-    pub(super) fn new(cap: usize, base: Price, ticks: usize) -> Self {
+    pub(crate) fn new(cap: usize, base: Price, ticks: usize) -> Self {
         Self {
             live: Vec::new(),
             cap,
@@ -93,10 +93,10 @@ impl Model {
             last: base + (ticks as u64 - 1),
         }
     }
-    pub(super) fn position(&self, id: OrderId) -> Option<usize> {
+    pub(crate) fn position(&self, id: OrderId) -> Option<usize> {
         self.live.iter().position(|o| o.id == id)
     }
-    pub(super) fn quote(&self, side: Side) -> Quote {
+    pub(crate) fn quote(&self, side: Side) -> Quote {
         let price = match side {
             Side::Bid => self
                 .live
@@ -116,7 +116,7 @@ impl Model {
             u64::try_from(self.level_qty(side, price, None)).unwrap(),
         ))
     }
-    pub(super) fn bbo(&self) -> Bbo {
+    pub(crate) fn bbo(&self) -> Bbo {
         (self.quote(Side::Bid), self.quote(Side::Ask))
     }
     fn level_qty(&self, side: Side, price: Price, exclude: Option<OrderId>) -> u128 {
@@ -182,7 +182,7 @@ impl Model {
         }
         qty
     }
-    pub(super) fn apply(
+    pub(crate) fn apply(
         &mut self,
         cmd: Command,
         available: usize,

@@ -4,7 +4,10 @@ use super::*;
 use crate::types::Side;
 use proptest::prelude::*;
 
-use crate::testing::{reference_book::OrderBook as ReferenceBook, support::fuzz};
+use crate::testing::support::{
+    fuzz,
+    model::{Command, Model, Outcome},
+};
 
 // unit tests
 
@@ -171,7 +174,7 @@ proptest! {
         actions in prop::collection::vec(action_strategy(), 1..300)
     ) {
         let mut book = OrderBook::new(512, 64, 257);
-        let mut reference = ReferenceBook::new(512);
+        let mut reference = Model::new(512, 64, 257);
 
         let mut trades = Vec::with_capacity(512);
         let mut ref_trades = Vec::new();
@@ -190,45 +193,50 @@ proptest! {
                     };
 
                     book.add_limit_order(
-                        next_id, side, price, qty, &mut trades,
+                        next_id, side, price, qty, &mut trades
                     ).unwrap();
 
-                    reference.add_limit_order(
-                        next_id, side, price, qty, &mut ref_trades,
+                    prop_assert_eq!(
+                        reference.apply(
+                            Command::Limit(next_id, side, price, qty),
+                            trades.capacity(),
+                            &mut ref_trades,
+                        ),
+                        Outcome::Applied
                     );
 
                     next_id += 1;
                 }
+
                 Action::Cancel { order_id_offset } => {
                     if next_id > 1 {
                         let target =
                             (order_id_offset as u64 % (next_id - 1)) + 1;
 
                         prop_assert_eq!(
-                            book.cancel_order(target),
-                            reference.cancel_order(target),
+                            Outcome::Cancelled(book.cancel_order(target)),
+                            reference.apply(
+                                Command::Cancel(target),
+                                trades.capacity(),
+                                &mut ref_trades,
+                            )
                         );
                     }
                 }
             }
 
-            prop_assert_eq!(trades.len(), ref_trades.len());
+            prop_assert_eq!(trades.as_slice(), ref_trades.as_slice());
 
-            for (a, b) in trades.iter().zip(ref_trades.iter()) {
-                prop_assert_eq!(a.maker_id, b.maker_id);
-                prop_assert_eq!(a.taker_id, b.taker_id);
-                prop_assert_eq!(a.price, b.price);
-                prop_assert_eq!(a.qty, b.qty);
-            }
+            prop_assert_eq!(
+                (book.best_bid(), book.best_ask()),
+                reference.bbo()
+            );
 
-            prop_assert_eq!(book.best_bid(), reference.best_bid());
-            prop_assert_eq!(book.best_ask(), reference.best_ask());
             prop_assert_eq!(book.snapshot(), reference.snapshot());
 
             book.assert_invariants();
         }
     }
-
     #[test]
     fn fuzz_all_order_types(
         seed in any::<u64>(),

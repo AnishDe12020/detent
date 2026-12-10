@@ -209,6 +209,65 @@ impl BookSide {
         self.levels[price_idx].total_qty -= reduction;
         order.qty = new_qty;
     }
+
+    pub fn can_fill_at(&self, limit_idx: usize, mut qty: Qty) -> bool {
+        if qty == 0 {
+            return true;
+        }
+
+        for offset in 0..self.root.len() {
+            let r = match self.side {
+                Side::Ask => offset,
+                Side::Bid => self.root.len() - 1 - offset,
+            };
+
+            let mut summaries = self.root[r];
+
+            while summaries != 0 {
+                let bit = self.best_bit(summaries);
+                summaries &= !(1u64 << bit);
+
+                let s = (r << 6) + bit;
+                let mut words = self.summary[s];
+
+                while words != 0 {
+                    let bit = self.best_bit(words);
+
+                    words &= !(1u64 << bit);
+
+                    let w = (s << 6) + bit;
+
+                    let mut occupied = self.bitmap[w];
+
+                    while occupied != 0 {
+                        let bit = self.best_bit(occupied);
+
+                        occupied &= !(1u64 << bit);
+
+                        let idx = (w << 6) + bit;
+
+                        let within_limit = match self.side {
+                            Side::Ask => idx <= limit_idx,
+
+                            Side::Bid => idx >= limit_idx,
+                        };
+
+                        if !within_limit {
+                            return false;
+                        }
+
+                        qty = qty.saturating_sub(self.levels[idx].total_qty);
+
+                        if qty == 0 {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        false
+    }
 }
 
 #[cfg(test)]

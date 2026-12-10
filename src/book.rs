@@ -35,6 +35,8 @@ pub enum OrderError {
     QuantityOverflow,
     TradeBufferTooSmall,
     UnknownOrder,
+    InsufficientLiquidity,
+    WouldCross,
 }
 
 impl PriceLevel {
@@ -189,6 +191,98 @@ impl OrderBook {
         self.execute_immediate(id, side, Some(price), qty, trades)
     }
 
+    pub fn add_fok_order(
+        &mut self,
+        id: OrderId,
+        side: Side,
+        price: Price,
+        mut qty: Qty,
+        trades: &mut Vec<Trade>,
+    ) -> Result<(), OrderError> {
+        if qty == 0 {
+            return Err(OrderError::InvalidQuantity);
+        }
+
+        let limit_idx = self
+            .bids
+            .try_price_to_idx(price)
+            .ok_or(OrderError::InvalidPrice)?;
+
+        if self.index.contains_key(&id) {
+            return Err(OrderError::DuplicateId);
+        }
+
+        let opposite_side = match side {
+            Side::Bid => &self.asks,
+            Side::Ask => &self.bids,
+        };
+
+        if !opposite_side.can_fill_at(limit_idx, qty) {
+            return Err(OrderError::InsufficientLiquidity);
+        }
+
+        let max_fills = qty.min((self.index.len() - 1) as Qty) as usize;
+
+        let available = trades.capacity() - trades.len();
+
+        if max_fills > available {
+            return Err(OrderError::TradeBufferTooSmall);
+        }
+
+        self.match_order(id, side, price, &mut qty, trades);
+
+        assert_eq!(qty, 0, "FOK order should be fully filled");
+
+        Ok(())
+    }
+
+    pub fn add_post_only_order(
+        &mut self,
+        id: OrderId,
+        side: Side,
+        price: Price,
+        qty: Qty,
+    ) -> Result<(), OrderError> {
+        if qty == 0 {
+            return Err(OrderError::InvalidQuantity);
+        }
+
+        let own_side = match side {
+            Side::Bid => &self.bids,
+            Side::Ask => &self.asks,
+        };
+
+        let price_idx = own_side
+            .try_price_to_idx(price)
+            .ok_or(OrderError::InvalidPrice)?;
+
+        if self.index.contains_key(&id) {
+            return Err(OrderError::DuplicateId);
+        }
+
+        let crosses = match side {
+            Side::Bid => self.best_ask().is_some_and(|(ask, _)| price >= ask),
+            Side::Ask => self.best_bid().is_some_and(|(bid, _)| price <= bid),
+        };
+
+        if crosses {
+            return Err(OrderError::WouldCross);
+        }
+
+        own_side
+            .qty_at(price_idx)
+            .checked_add(qty)
+            .ok_or(OrderError::QuantityOverflow)?;
+
+        if self.slab.is_full() {
+            return Err(OrderError::CapacityExceeded);
+        }
+
+        self.rest_order(id, side, price, qty);
+
+        Ok(())
+    }
+
     pub fn modify_order(
         &mut self,
         id: OrderId,
@@ -318,7 +412,7 @@ impl OrderBook {
         id: OrderId,
         side: Side,
         price: Price,
-        mut qty: &mut Qty,
+        qty: &mut Qty,
         trades: &mut Vec<Trade>,
     ) {
         match side {
@@ -335,7 +429,7 @@ impl OrderBook {
                     Self::match_against_level(
                         level,
                         id,
-                        &mut qty,
+                        qty,
                         &mut self.slab,
                         &mut self.index,
                         trades,
@@ -357,7 +451,7 @@ impl OrderBook {
                     Self::match_against_level(
                         level,
                         id,
-                        &mut qty,
+                        qty,
                         &mut self.slab,
                         &mut self.index,
                         trades,
@@ -1104,5 +1198,104 @@ mod tests {
         assert_eq!(book.snapshot(), vec![(Side::Bid, 101, 1, 3)]);
 
         book.assert_invariants();
+    }
+
+    #[test]
+    fn test_fok_atomic_execution() {
+        for side in [Side::Bid, Side::Ask] {
+            let (maker_side, prices) = match side {
+                Side::Bid => (Side::Ask, [1000, 66535]),
+                Side::Ask => (Side::Bid, [66535, 1000]),
+            };
+
+            let mut book = OrderBook::new(2, 1000, 65536);
+            let mut trades = Vec::new();
+
+            book.add_limit_order(1, maker_side, prices[0], 5, &mut trades)
+                .unwrap();
+
+            book.add_limit_order(2, maker_side, prices[1], 7, &mut trades)
+                .unwrap();
+
+            let before = book.snapshot();
+
+            assert_eq!(
+                book.add_fok_order(3, side, prices[0], 12, &mut trades,),
+                Err(OrderError::InsufficientLiquidity)
+            );
+
+            assert_eq!(
+                book.add_fok_order(3, side, prices[1], 13, &mut trades,),
+                Err(OrderError::InsufficientLiquidity)
+            );
+
+            assert_eq!(
+                book.add_fok_order(3, side, prices[1], 12, &mut trades,),
+                Err(OrderError::TradeBufferTooSmall)
+            );
+
+            assert_eq!(book.snapshot(), before);
+            assert!(trades.is_empty());
+
+            trades.reserve_exact(2);
+
+            book.add_fok_order(3, side, prices[1], 10, &mut trades)
+                .unwrap();
+
+            assert_eq!(trades.len(), 2);
+            assert_eq!(trades[0].maker_id, 1);
+            assert_eq!(trades[0].qty, 5);
+            assert_eq!(trades[1].maker_id, 2);
+            assert_eq!(trades[1].qty, 5);
+
+            assert_eq!(book.snapshot(), vec![(maker_side, prices[1], 2, 2)]);
+
+            book.assert_invariants();
+
+            trades.clear();
+
+            book.add_fok_order(4, side, prices[1], 2, &mut trades)
+                .unwrap();
+
+            assert!(book.snapshot().is_empty());
+            book.assert_invariants();
+        }
+    }
+
+    #[test]
+    fn test_post_only_order() {
+        for side in [Side::Bid, Side::Ask] {
+            let (maker_side, passive_price) = match side {
+                Side::Bid => (Side::Ask, 99),
+                Side::Ask => (Side::Bid, 101),
+            };
+
+            let mut book = OrderBook::new(2, 64, 128);
+            let mut trades = Vec::new();
+
+            book.add_limit_order(1, maker_side, 100, 5, &mut trades)
+                .unwrap();
+
+            let before = book.snapshot();
+
+            assert_eq!(
+                book.add_post_only_order(2, side, 100, 10),
+                Err(OrderError::WouldCross)
+            );
+
+            assert_eq!(book.snapshot(), before);
+
+            book.add_post_only_order(2, side, passive_price, 10)
+                .unwrap();
+
+            assert_eq!(
+                book.add_post_only_order(3, side, passive_price, 5,),
+                Err(OrderError::CapacityExceeded)
+            );
+
+            assert!(trades.is_empty());
+            assert_eq!(book.snapshot().len(), 2);
+            book.assert_invariants();
+        }
     }
 }

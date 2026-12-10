@@ -4,9 +4,6 @@ use crate::{
     types::{Price, Qty, Side, SlabIdx},
 };
 
-#[cfg(test)]
-mod invariants;
-
 pub struct BookSide {
     side: Side,
     base_price: Price,
@@ -20,6 +17,10 @@ pub struct BookSide {
 impl BookSide {
     pub fn new(side: Side, base_price: Price, num_ticks: usize) -> Self {
         assert!(num_ticks > 0);
+        assert!(
+            u32::try_from(num_ticks - 1).is_ok(),
+            "price domain exceeds u32 index range"
+        );
         assert!(
             base_price.checked_add((num_ticks - 1) as Price).is_some(),
             "price range overflow"
@@ -59,12 +60,6 @@ impl BookSide {
     }
 
     #[inline(always)]
-    pub fn price_to_idx(&self, price: Price) -> usize {
-        self.try_price_to_idx(price)
-            .expect("price outside tick range")
-    }
-
-    #[inline(always)]
     fn idx_to_price(&self, idx: usize) -> Price {
         self.base_price + idx as Price
     }
@@ -83,8 +78,7 @@ impl BookSide {
     }
 
     #[inline(always)]
-    pub fn add_order(&mut self, price: Price, slab_idx: SlabIdx, slab: &mut OrderSlab) {
-        let idx = self.price_to_idx(price);
+    pub fn add_order(&mut self, idx: usize, slab_idx: SlabIdx, slab: &mut OrderSlab) {
         let level = &mut self.levels[idx];
         let was_empty = level.is_empty();
 
@@ -101,8 +95,7 @@ impl BookSide {
     }
 
     #[inline(always)]
-    pub fn remove_order(&mut self, price: Price, slab_idx: SlabIdx, slab: &mut OrderSlab) {
-        let idx = self.price_to_idx(price);
+    pub fn remove_order(&mut self, idx: usize, slab_idx: SlabIdx, slab: &mut OrderSlab) {
         let level = &mut self.levels[idx];
         level.unlink(slab_idx, slab);
 
@@ -270,5 +263,54 @@ impl BookSide {
         }
 
         false
+    }
+}
+
+#[cfg(test)]
+impl BookSide {
+    pub fn iter_levels(&self) -> impl Iterator<Item = (Price, &PriceLevel)> {
+        self.levels
+            .iter()
+            .enumerate()
+            .map(move |(idx, level)| (self.idx_to_price(idx), level))
+    }
+
+    pub fn assert_bitmap_invariants(&self) {
+        let mut expected_best = None;
+
+        for (idx, level) in self.levels.iter().enumerate() {
+            let occupied = !level.is_empty();
+
+            let bit_set = self.bitmap[idx >> 6] & (1u64 << (idx & 63)) != 0;
+
+            assert_eq!(occupied, bit_set, "bitmap mismatch at {idx}");
+
+            if occupied && (expected_best.is_none() || self.side == Side::Bid) {
+                expected_best = Some(idx);
+            }
+        }
+
+        assert_eq!(self.best_idx, expected_best);
+
+        let remainder = self.levels.len() & 63;
+        if remainder != 0 {
+            assert_eq!(self.bitmap.last().unwrap() >> remainder, 0);
+        }
+
+        for (i, words) in self.bitmap.chunks(64).enumerate() {
+            let expected = words.iter().enumerate().fold(0u64, |acc, (bit, &word)| {
+                acc | (u64::from(word != 0) << bit)
+            });
+
+            assert_eq!(self.summary[i], expected);
+        }
+
+        for (i, words) in self.summary.chunks(64).enumerate() {
+            let expected = words.iter().enumerate().fold(0u64, |acc, (bit, &word)| {
+                acc | (u64::from(word != 0) << bit)
+            });
+
+            assert_eq!(self.root[i], expected);
+        }
     }
 }

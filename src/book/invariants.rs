@@ -24,7 +24,10 @@ impl OrderBook {
 
                 while curr != NULL_IDX {
                     let order = self.slab.get(curr);
-                    assert_eq!(order.price, price);
+                    assert_eq!(
+                        Some(order.price_idx as usize),
+                        book_side.try_price_to_idx(price)
+                    );
                     assert_eq!(order.prev, prev);
                     assert!(order.qty > 0);
                     assert_eq!(self.index.get(&order.id), Some(&curr));

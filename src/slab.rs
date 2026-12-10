@@ -14,7 +14,7 @@ impl OrderSlab {
         for i in 0..cap {
             entries.push(Order {
                 id: 0,
-                price: 0,
+                price_idx: 0,
                 qty: 0,
                 side: Side::Bid,
                 prev: i as SlabIdx,

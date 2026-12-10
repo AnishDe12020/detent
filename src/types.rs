@@ -14,7 +14,7 @@ pub enum Side {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Order {
     pub(crate) id: OrderId,
-    pub(crate) price: Price,
+    pub(crate) price_idx: u32,
     pub(crate) qty: Qty,
     pub(crate) side: Side,
     pub(crate) prev: SlabIdx,

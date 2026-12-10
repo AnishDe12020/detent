@@ -167,7 +167,7 @@ impl OrderBook {
         self.match_order(id, side, price, &mut qty, trades);
 
         if qty > 0 {
-            self.rest_order(id, side, price, qty);
+            self.rest_order(id, side, price_idx, qty);
         }
 
         Ok(())
@@ -283,7 +283,7 @@ impl OrderBook {
             return Err(OrderError::CapacityExceeded);
         }
 
-        self.rest_order(id, side, price, qty);
+        self.rest_order(id, side, price_idx, qty);
 
         Ok(())
     }
@@ -301,9 +301,9 @@ impl OrderBook {
 
         let idx = *self.index.get(&id).ok_or(OrderError::UnknownOrder)?;
 
-        let (side, old_price, old_qty) = {
+        let (side, old_price_idx, old_qty) = {
             let order = self.slab.get(idx);
-            (order.side, order.price, order.qty)
+            (order.side, order.price_idx as usize, order.qty)
         };
 
         let own_side = match side {
@@ -315,7 +315,7 @@ impl OrderBook {
             .try_price_to_idx(new_price)
             .ok_or(OrderError::InvalidPrice)?;
 
-        if new_price == old_price && new_qty <= old_qty {
+        if price_idx == old_price_idx && new_qty <= old_qty {
             if new_qty < old_qty {
                 own_side.reduce_order_at(price_idx, idx, new_qty, &mut self.slab);
             }
@@ -325,7 +325,7 @@ impl OrderBook {
 
         let mut target_qty = own_side.qty_at(price_idx);
 
-        if new_price == old_price {
+        if price_idx == old_price_idx {
             target_qty -= old_qty;
         }
 
@@ -354,7 +354,7 @@ impl OrderBook {
         self.match_order(id, side, new_price, &mut new_qty, trades);
 
         if new_qty > 0 {
-            self.rest_order(id, side, new_price, new_qty);
+            self.rest_order(id, side, price_idx, new_qty);
         }
 
         Ok(())
@@ -433,6 +433,7 @@ impl OrderBook {
 
                     Self::match_against_level(
                         level,
+                        ask_price,
                         id,
                         qty,
                         &mut self.slab,
@@ -455,6 +456,7 @@ impl OrderBook {
 
                     Self::match_against_level(
                         level,
+                        bid_price,
                         id,
                         qty,
                         &mut self.slab,
@@ -470,6 +472,7 @@ impl OrderBook {
 
     fn match_against_level(
         level: &mut PriceLevel,
+        trade_price: Price,
         taker_id: OrderId,
         qty: &mut Qty,
         slab: &mut OrderSlab,
@@ -479,11 +482,11 @@ impl OrderBook {
         while *qty > 0 && level.head != NULL_IDX {
             let resting_idx = level.head;
 
-            let (maker_id, trade_price, fill_qty, fully_filled) = {
+            let (maker_id, fill_qty, fully_filled) = {
                 let resting = slab.get_mut(resting_idx);
                 let fill = (*qty).min(resting.qty);
                 resting.qty -= fill;
-                (resting.id, resting.price, fill, resting.qty == 0)
+                (resting.id, fill, resting.qty == 0)
             };
 
             *qty -= fill_qty;
@@ -507,10 +510,10 @@ impl OrderBook {
     }
 
     #[inline]
-    fn rest_order(&mut self, id: OrderId, side: Side, price: Price, qty: Qty) {
+    fn rest_order(&mut self, id: OrderId, side: Side, price_idx: usize, qty: Qty) {
         let idx = self.slab.insert(Order {
             id,
-            price,
+            price_idx: price_idx as u32,
             qty,
             side,
             prev: NULL_IDX,
@@ -524,7 +527,7 @@ impl OrderBook {
             Side::Ask => &mut self.asks,
         };
 
-        book_side.add_order(price, idx, &mut self.slab);
+        book_side.add_order(price_idx, idx, &mut self.slab);
     }
 
     pub fn cancel_order(&mut self, id: OrderId) -> bool {
@@ -532,9 +535,9 @@ impl OrderBook {
             return false;
         };
 
-        let (side, price) = {
+        let (side, price_idx) = {
             let order = self.slab.get(idx);
-            (order.side, order.price)
+            (order.side, order.price_idx as usize)
         };
 
         let book_side = match side {
@@ -542,7 +545,7 @@ impl OrderBook {
             Side::Ask => &mut self.asks,
         };
 
-        book_side.remove_order(price, idx, &mut self.slab);
+        book_side.remove_order(price_idx, idx, &mut self.slab);
         self.slab.remove(idx);
 
         true

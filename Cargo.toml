@@ -3,7 +3,7 @@ name = "detent"
 version = "0.1.0"
 edition = "2024"
 
-[dependencies]
+[dev-dependencies]
 criterion = { version = "0.8.2", features = ["html_reports"] }
 proptest = "1.12.0"
 hdrhistogram = "7.6.0"

@@ -3,7 +3,9 @@
 //! This is NOT a timing benchmark. All constructors, fixture generation and
 //! reporting occur outside the monitored regions. No parallel test runner.
 
-use super::{BASE, MIXED_CAP, MIXED_TICKS, Rng, build_fixture, execute, new_book, opposite};
+use super::{
+    BASE, MIXED_CAP, MIXED_TICKS, build_fixture, execute, new_book, opposite, test_support::Rng,
+};
 use detent::{
     book::{OrderError, Trade},
     types::{OrderId, Price, Qty, Side},
@@ -385,7 +387,7 @@ fn verify_sparse(side: Side) -> bool {
 }
 
 fn verify_all_orders(bursty: bool, rounds: usize) -> bool {
-    use super::m5_semantics as m5;
+    use super::test_support::all_orders as m5;
 
     let f = m5::build_fixture(bursty);
     let (mut book, mut trades) = m5::new_state();

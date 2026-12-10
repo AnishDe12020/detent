@@ -1,8 +1,9 @@
 pub mod book;
-pub mod index;
-pub mod side;
-pub mod slab;
 pub mod types;
 
+mod index;
+mod side;
+mod slab;
+
 #[cfg(test)]
-mod reference_book;
+mod testing;

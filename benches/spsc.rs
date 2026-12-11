@@ -126,6 +126,14 @@ fn main() {
         return;
     }
 
+    if std::env::args().any(|arg| arg == "--latency") {
+        for _ in 0..3 {
+            round_trip(10);
+            round_trip(4);
+        }
+        return;
+    }
+
     println!("mode,capacity,repeat,messages,elapsed_ns,msg_per_sec");
 
     let modes = ["same_thread", "smt", "cross_core"];
@@ -150,4 +158,50 @@ fn main() {
             }
         }
     }
+}
+
+fn round_trip(peer_cpu: usize) {
+    pin(2);
+
+    const N: usize = 1_000_000;
+
+    let (mut tx, mut peer_rx) = channel(1);
+    let (mut peer_tx, mut rx) = channel(1);
+
+    let peer = thread::spawn(move || {
+        pin(peer_cpu);
+
+        for _ in 0..WARMUP + N as u64 {
+            let value = pop(&mut peer_rx);
+            push(&mut peer_tx, value);
+        }
+    });
+
+    for i in 0..WARMUP {
+        push(&mut tx, i);
+        assert_eq!(pop(&mut rx), i);
+    }
+
+    let mut samples = Vec::with_capacity(N);
+
+    for i in 0..N as u64 {
+        let start = Instant::now();
+
+        push(&mut tx, black_box(i));
+        let value = pop(&mut rx);
+
+        samples.push(start.elapsed().as_nanos());
+        assert_eq!(value, i);
+    }
+
+    peer.join().unwrap();
+    samples.sort_unstable();
+
+    println!(
+        "cpu=2->{peer_cpu}->2 p50={}ns p99={}ns p999={}ns max={}ns",
+        samples[N / 2 - 1],
+        samples[N * 99 / 100 - 1],
+        samples[N * 999 / 1000 - 1],
+        samples[N - 1],
+    );
 }

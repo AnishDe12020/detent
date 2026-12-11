@@ -8,6 +8,7 @@ criterion = { version = "0.8.2", features = ["html_reports"] }
 proptest = "1.12.0"
 hdrhistogram = "7.6.0"
 loom = "0.7"
+libc = "0.2.191"
 
 [[bench]]
 name = "latency"
@@ -15,6 +16,10 @@ harness = false
 
 [[bench]]
 name = "workloads"
+harness = false
+
+[[bench]]
+name = "spsc"
 harness = false
 
 [features]

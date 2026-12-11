@@ -24,6 +24,8 @@ fn counter_overflow() {
 
     tx.ring.head.store(usize::MAX, Ordering::Relaxed);
     tx.ring.tail.store(usize::MAX, Ordering::Relaxed);
+    tx.cached_head = usize::MAX;
+    rx.cached_tail = usize::MAX;
 
     assert_eq!(tx.try_push(10), Ok(()));
     assert_eq!(tx.try_push(20), Ok(()));

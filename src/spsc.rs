@@ -67,10 +67,12 @@ unsafe impl<T: Send> Sync for Ring<T> {}
 
 pub struct Producer<T> {
     ring: Arc<Ring<T>>,
+    cached_head: usize,
 }
 
 pub struct Consumer<T> {
     ring: Arc<Ring<T>>,
+    cached_tail: usize,
 }
 
 pub fn channel<T>(capacity: usize) -> (Producer<T>, Consumer<T>) {
@@ -92,8 +94,12 @@ pub fn channel<T>(capacity: usize) -> (Producer<T>, Consumer<T>) {
     (
         Producer {
             ring: Arc::clone(&ring),
+            cached_head: 0,
         },
-        Consumer { ring },
+        Consumer {
+            ring,
+            cached_tail: 0,
+        },
     )
 }
 
@@ -102,10 +108,13 @@ impl<T> Producer<T> {
         let ring = &self.ring;
 
         let tail = ring.tail.load(Ordering::Relaxed);
-        let head = ring.head.load(Ordering::Acquire);
 
-        if tail.wrapping_sub(head) == ring.buffer.len() {
-            return Err(value);
+        if tail.wrapping_sub(self.cached_head) == ring.buffer.iter().len() {
+            self.cached_head = ring.head.load(Ordering::Acquire);
+
+            if tail.wrapping_sub(self.cached_head) == ring.buffer.len() {
+                return Err(value);
+            }
         }
 
         let slot = &ring.buffer[tail & ring.mask];
@@ -126,10 +135,13 @@ impl<T> Consumer<T> {
         let ring = &self.ring;
 
         let head = ring.head.load(Ordering::Relaxed);
-        let tail = ring.tail.load(Ordering::Acquire);
 
-        if head == tail {
-            return None;
+        if head == self.cached_tail {
+            self.cached_tail = ring.tail.load(Ordering::Acquire);
+
+            if head == self.cached_tail {
+                return None;
+            }
         }
 
         let slot = &ring.buffer[head & ring.mask];

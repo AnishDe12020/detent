@@ -43,10 +43,22 @@ impl<T> CellAccess<T> for UnsafeCell<T> {
     }
 }
 
+#[repr(align(64))]
+struct CachePadded<T>(T);
+
+impl<T> std::ops::Deref for CachePadded<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 struct Ring<T> {
     buffer: Box<[UnsafeCell<MaybeUninit<T>>]>,
-    head: AtomicUsize,
-    tail: AtomicUsize,
+    head: CachePadded<AtomicUsize>,
+    tail: CachePadded<AtomicUsize>,
     mask: usize,
 }
 
@@ -72,8 +84,8 @@ pub fn channel<T>(capacity: usize) -> (Producer<T>, Consumer<T>) {
 
     let ring = Arc::new(Ring {
         buffer,
-        head: AtomicUsize::new(0),
-        tail: AtomicUsize::new(0),
+        head: CachePadded(AtomicUsize::new(0)),
+        tail: CachePadded(AtomicUsize::new(0)),
         mask: capacity - 1,
     });
 

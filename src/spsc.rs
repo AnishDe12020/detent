@@ -1,14 +1,47 @@
+use std::mem::MaybeUninit;
+
+#[cfg(not(all(test, feature = "loom")))]
 use std::{
     cell::UnsafeCell,
-    mem::MaybeUninit,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
 };
 
-#[cfg(test)]
+#[cfg(all(test, feature = "loom"))]
+use loom::{
+    cell::UnsafeCell,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+#[cfg(all(test, not(feature = "loom")))]
 mod tests;
+
+#[cfg(all(test, feature = "loom"))]
+mod loom_tests;
+
+#[cfg(not(all(test, feature = "loom")))]
+trait CellAccess<T> {
+    fn with<R>(&self, f: impl FnOnce(*const T) -> R) -> R;
+    fn with_mut<R>(&self, f: impl FnOnce(*mut T) -> R) -> R;
+}
+
+#[cfg(not(all(test, feature = "loom")))]
+impl<T> CellAccess<T> for UnsafeCell<T> {
+    #[inline]
+    fn with<R>(&self, f: impl FnOnce(*const T) -> R) -> R {
+        f(self.get())
+    }
+
+    #[inline]
+    fn with_mut<R>(&self, f: impl FnOnce(*mut T) -> R) -> R {
+        f(self.get())
+    }
+}
 
 struct Ring<T> {
     buffer: Box<[UnsafeCell<MaybeUninit<T>>]>,
@@ -66,9 +99,9 @@ impl<T> Producer<T> {
         let slot = &ring.buffer[tail & ring.mask];
 
         // SAFETY: only producer writes to this slot as the acquired head guarantees availability
-        unsafe {
-            (*slot.get()).write(value);
-        }
+        slot.with_mut(|ptr| unsafe {
+            (*ptr).write(value);
+        });
 
         ring.tail.store(tail.wrapping_add(1), Ordering::Release);
 
@@ -90,7 +123,7 @@ impl<T> Consumer<T> {
         let slot = &ring.buffer[head & ring.mask];
 
         // SAFETY: the acquired tail guarantees that the producer has initialized the slot
-        let value = unsafe { (*slot.get()).assume_init_read() };
+        let value = slot.with(|ptr| unsafe { (*ptr).assume_init_read() });
 
         ring.head.store(head.wrapping_add(1), Ordering::Release);
 
@@ -100,16 +133,16 @@ impl<T> Consumer<T> {
 
 impl<T> Drop for Ring<T> {
     fn drop(&mut self) {
-        let mut head = *self.head.get_mut();
-        let tail = *self.tail.get_mut();
+        let mut head = self.head.load(Ordering::Relaxed);
+        let tail = self.tail.load(Ordering::Relaxed);
 
         while head != tail {
             let slot = &mut self.buffer[head & self.mask];
 
             // SAFETY: unread slots between head and tail are initialized
-            unsafe {
-                slot.get_mut().assume_init_drop();
-            }
+            slot.with_mut(|ptr| unsafe {
+                (*ptr).assume_init_drop();
+            });
 
             head = head.wrapping_add(1);
         }

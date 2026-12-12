@@ -3,7 +3,7 @@
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group};
 use detent::{
     book::{OrderBook, OrderError, Trade},
-    engine,
+    engine, spsc,
     types::{OrderId, Price, Qty, Side},
 };
 use std::{fmt::Debug, hint::black_box, time::Duration};
@@ -350,6 +350,12 @@ fn main() {
             all_orders::measure::profile(mode == "bursty");
             return;
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DETENT_PIPELINE").is_some() {
+        all_orders::pipeline::run();
+        return;
     }
 
     if std::env::var_os("DETENT_MIXED_TAIL").is_some() {

@@ -12,6 +12,9 @@ use std::hint::black_box;
 ))]
 pub mod measure;
 
+#[cfg(all(target_os = "linux", not(feature = "allocation-check")))]
+pub mod pipeline;
+
 // New benchmark fixture. Keep the original M1-compatible mixed traces intact.
 struct Expected {
     outcome: Outcome,

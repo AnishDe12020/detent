@@ -1,4 +1,5 @@
 pub mod book;
+pub mod engine;
 pub mod spsc;
 pub mod types;
 

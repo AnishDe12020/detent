@@ -3,6 +3,7 @@
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group};
 use detent::{
     book::{OrderBook, OrderError, Trade},
+    engine,
     types::{OrderId, Price, Qty, Side},
 };
 use std::{fmt::Debug, hint::black_box, time::Duration};

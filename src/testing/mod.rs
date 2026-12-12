@@ -1,5 +1,6 @@
 use crate::{
     book::{OrderBook, OrderError, Trade},
+    engine,
     types::{OrderId, Price, Qty, Side},
 };
 

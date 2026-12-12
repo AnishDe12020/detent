@@ -3,6 +3,9 @@ use crate::{
     types::{OrderId, Price, Qty, Side},
 };
 
+#[cfg(all(test, not(feature = "loom")))]
+mod tests;
+
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
     Limit(OrderId, Side, Price, Qty),
@@ -61,5 +64,67 @@ pub fn dispatch(book: &mut OrderBook, trades: &mut Vec<Trade>, cmd: Command) -> 
         Command::PostOnly(id, s, p, q) => applied(book.add_post_only_order(id, s, p, q)),
         Command::Modify(id, p, q) => applied(book.modify_order(id, p, q, trades)),
         Command::Cancel(id) => Outcome::Cancelled(book.cancel_order(id)),
+    }
+}
+
+use crate::spsc::{Consumer, Producer};
+use std::hint::spin_loop;
+
+pub enum Request {
+    Execute(Command),
+    Shutdown,
+}
+
+pub enum Event {
+    Trade(Trade),
+    Completed(Outcome),
+    Stopped,
+}
+
+fn send<T>(tx: &mut Producer<T>, mut value: T) {
+    loop {
+        match tx.try_push(value) {
+            Ok(()) => return,
+            Err(v) => {
+                value = v;
+                spin_loop();
+            }
+        }
+    }
+}
+
+fn recv<T>(rx: &mut Consumer<T>) -> T {
+    loop {
+        if let Some(value) = rx.try_pop() {
+            return value;
+        }
+        spin_loop();
+    }
+}
+
+pub fn run(
+    book: &mut OrderBook,
+    trades: &mut Vec<Trade>,
+    mut ingress: Consumer<Request>,
+    mut egress: Producer<Event>,
+) {
+    loop {
+        match recv(&mut ingress) {
+            Request::Execute(cmd) => {
+                trades.clear();
+
+                let outcome = dispatch(book, trades, cmd);
+
+                for trade in trades.drain(..) {
+                    send(&mut egress, Event::Trade(trade));
+                }
+
+                send(&mut egress, Event::Completed(outcome));
+            }
+            Request::Shutdown => {
+                send(&mut egress, Event::Stopped);
+                return;
+            }
+        }
     }
 }

@@ -1,6 +1,6 @@
 pub(super) use super::super::engine::dispatch;
 pub use super::super::engine::{Command, Outcome};
-use super::{Bbo, OrderBook, OrderError, OrderId, Price, Qty, Quote, Side, Trade};
+use super::{Bbo, OrderError, OrderId, Price, Qty, Quote, Side, Trade};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Resting {
@@ -95,7 +95,7 @@ impl Model {
                 if !eligible(side, price, o) {
                     continue;
                 }
-                let better = candidate.map_or(true, |j| match side {
+                let better = candidate.is_none_or(|j| match side {
                     Side::Bid => o.price < self.live[j].price,
                     Side::Ask => o.price > self.live[j].price,
                 });

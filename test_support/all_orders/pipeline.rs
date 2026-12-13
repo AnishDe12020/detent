@@ -117,14 +117,14 @@ fn pipelined<const VERIFY: bool>(f: &Fixture) -> Duration {
 
         let mut total_fills = 0;
 
-        for i in 0..f.events.len() {
+        for expected in &f.expected {
             let mut fills = 0;
 
             loop {
                 match recv(&mut rx) {
                     Event::Trade(trade) => {
                         if VERIFY {
-                            assert_eq!(trade, f.expected[i].trades[fills],);
+                            assert_eq!(trade, expected.trades[fills],);
                         }
 
                         black_box(trade);
@@ -133,8 +133,8 @@ fn pipelined<const VERIFY: bool>(f: &Fixture) -> Duration {
 
                     Event::Completed(outcome) => {
                         if VERIFY {
-                            assert_eq!(outcome, f.expected[i].outcome,);
-                            assert_eq!(fills, f.expected[i].trades.len(),);
+                            assert_eq!(outcome, expected.outcome,);
+                            assert_eq!(fills, expected.trades.len(),);
                         }
 
                         black_box(outcome);

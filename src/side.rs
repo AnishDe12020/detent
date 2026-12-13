@@ -106,10 +106,10 @@ impl BookSide {
 
     #[inline(always)]
     pub fn pop_best_if_empty(&mut self) {
-        if let Some(idx) = self.best_idx {
-            if self.levels[idx].is_empty() {
-                self.clear_level(idx);
-            }
+        if let Some(idx) = self.best_idx
+            && self.levels[idx].is_empty()
+        {
+            self.clear_level(idx);
         }
     }
 

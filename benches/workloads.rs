@@ -3,10 +3,14 @@
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group};
 use detent::{
     book::{OrderBook, OrderError, Trade},
-    engine, spsc,
+    engine,
     types::{OrderId, Price, Qty, Side},
 };
 use std::{fmt::Debug, hint::black_box, time::Duration};
+
+// only the pipeline harness uses spsc, so gate it the same way
+#[cfg(all(target_os = "linux", not(feature = "allocation-check")))]
+use detent::spsc;
 
 #[cfg(feature = "allocation-check")]
 #[path = "support/allocation_check.rs"]
